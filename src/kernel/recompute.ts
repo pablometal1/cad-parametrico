@@ -61,8 +61,8 @@ export interface RecomputeOutput {
 }
 
 const ROOT_KEY = 'root';
-/** Versiones que se guardan por feature. */
-const CACHE_VERSIONS = 3;
+/** Versiones que se guardan por feature (2 alcanza para deshacer/rehacer al instante sin inflar WASM). */
+const CACHE_VERSIONS = 2;
 /** Features borradas cuyas versiones se conservan (para deshacer el borrado sin recalcular). */
 const REMOVED_KEPT = 20;
 

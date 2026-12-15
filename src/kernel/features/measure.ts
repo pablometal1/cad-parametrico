@@ -15,10 +15,16 @@ export function volumeProps(shape: AnyShape) {
   return props;
 }
 
+const volumeCache = new WeakMap<AnyShape, number>();
+
 export function volume(shape: AnyShape): number {
+  const cached = volumeCache.get(shape);
+  if (cached !== undefined) return cached;
   const props = volumeProps(shape);
   try {
-    return props.Mass();
+    const v = props.Mass();
+    volumeCache.set(shape, v);
+    return v;
   } finally {
     props.delete();
   }

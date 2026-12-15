@@ -297,10 +297,11 @@ export class KernelService implements Record<keyof KernelApi, (...a: never[]) =>
 
   massProperties(): MassProperties {
     const named = this.requireShape();
-    return memo(this.mass, named, () => this.computeMassProperties(named.shape));
+    return memo(this.mass, named, () => this.computeMassProperties(named));
   }
 
-  private computeMassProperties(shape: NamedShape['shape']): MassProperties {
+  private computeMassProperties(named: NamedShape): MassProperties {
+    const shape = named.shape;
     const vol = volumeProps(shape);
     try {
       const c = vol.CentreOfMass();
@@ -314,7 +315,7 @@ export class KernelService implements Record<keyof KernelApi, (...a: never[]) =>
         center,
         bboxMin: [min[0], min[1], min[2]],
         bboxMax: [max[0], max[1], max[2]],
-        check: checkPart(shape),
+        check: checkPart(shape, this.meshes.get(named)),
       };
     } finally {
       vol.delete();
@@ -382,14 +383,15 @@ function cylinderInfo(face: Parameters<typeof cylinderOf>[0]): FaceInfo['cylinde
 const MAX_DISPLAY_TRIANGLES = 150_000;
 
 function meshForDisplay(shape: NamedShape, coarse = false): MeshPayload {
-  const kinds = edgeKinds(shape);
   if (coarse) {
     try {
-      return shapeToMesh(shape.shape, kinds, displayMeshOptions(shape.shape, true));
+      // En vista previa interactiva (arrastre) omitimos edgeKinds (evita 2*E proyecciones de normales).
+      return shapeToMesh(shape.shape, undefined, displayMeshOptions(shape.shape, true));
     } catch {
       // Si falla la gruesa, intenta la estándar abajo
     }
   }
+  const kinds = edgeKinds(shape);
   try {
     const fine = shapeToMesh(shape.shape, kinds, displayMeshOptions(shape.shape));
     if (fine.indices.length / 3 <= MAX_DISPLAY_TRIANGLES) return fine;

@@ -394,10 +394,15 @@ export function App() {
     // buscan cuerpos superpuestos, y eso frenaba cada paso del arrastre. Se calculan al soltar.
     if (store.previewing()) return;
     const req = ++massRequest;
-    kernel.massProperties().then(
-      (m) => req === massRequest && setMass(m),
-      () => req === massRequest && setMass(null),
-    );
+    // Diferimos 450 ms para no bloquear el worker justo cuando el usuario encadena operaciones rápidas.
+    const timer = setTimeout(() => {
+      if (req !== massRequest) return;
+      kernel.massProperties().then(
+        (m) => req === massRequest && setMass(m),
+        () => req === massRequest && setMass(null),
+      );
+    }, 450);
+    onCleanup(() => clearTimeout(timer));
   });
 
   // Manipulador 3D de la feature seleccionada: se pide al kernel después de cada recálculo.

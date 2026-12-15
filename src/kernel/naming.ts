@@ -147,28 +147,43 @@ function hashOf(s: OcShape): number {
 
 // ---------------------------------------------------------------- aristas
 
+const edgeNamesCache = new WeakMap<NamedShape, { table: ShapeTable<Edge>; names: string[] }>();
+const adjacencyCache = new WeakMap<NamedShape, { table: ShapeTable<Edge>; adjacent: number[][] }>();
+const edgeKindsCache = new WeakMap<NamedShape, Uint8Array>();
+
 /** Nombre de cada arista: par ordenado de los nombres principales de sus caras vecinas. */
 export function edgeNames(named: NamedShape): { table: ShapeTable<Edge>; names: string[] } {
+  const cached = edgeNamesCache.get(named);
+  if (cached) return cached;
   const { table, adjacent } = edgeAdjacency(named);
   const names = adjacent.map((faces) => {
     const ns = faces.map((fi) => named.names[fi][0]).sort();
     if (ns.length === 1) ns.push(ns[0]); // costura: misma cara a ambos lados
     return ns.join('|');
   });
-  return { table, names };
+  const out = { table, names };
+  edgeNamesCache.set(named, out);
+  return out;
 }
 
 /** Índices de las caras vecinas a cada arista (en el orden de `shape.edges`). */
 export function edgeAdjacency(named: NamedShape): { table: ShapeTable<Edge>; adjacent: number[][] } {
+  const cached = adjacencyCache.get(named);
+  if (cached) return cached;
   const table = ShapeTable.edges(named.shape);
   const adjacent: number[][] = table.items.map(() => []);
-  named.shape.faces.forEach((face, fi) => {
-    for (const e of face.edges) {
+  const faces = named.shape.faces;
+  faces.forEach((face, fi) => {
+    const fEdges = face.edges;
+    for (const e of fEdges) {
       const ei = table.indexOf(e.wrapped, e.hashCode);
       if (ei >= 0 && !adjacent[ei].includes(fi)) adjacent[ei].push(fi);
+      e.delete();
     }
   });
-  return { table, adjacent };
+  const out = { table, adjacent };
+  adjacencyCache.set(named, out);
+  return out;
 }
 
 /** Tipo de arista para mostrar y elegir: 0 = normal, 1 = tangente (unión suave), 2 = costura. */
@@ -185,16 +200,22 @@ const TANGENT_SIN = Math.sin((1 * Math.PI) / 180);
  * Ninguna de las dos se puede redondear ni achaflanar.
  */
 export function edgeKinds(named: NamedShape): Uint8Array {
+  const cached = edgeKindsCache.get(named);
+  if (cached) return cached;
   const { table, adjacent } = edgeAdjacency(named);
   const faces = named.shape.faces;
-  return Uint8Array.from(adjacent, (adj, ei) => {
+  const kinds = Uint8Array.from(adjacent, (adj, ei) => {
     if (adj.length === 1) return EDGE_SEAM;
     if (adj.length !== 2) return EDGE_NORMAL;
     try {
       const p = table.items[ei].pointAt(0.5);
       // normalAt no devuelve vectores unitarios en caras curvas: se normalizan.
-      const a = unit(faces[adj[0]].normalAt(p).toTuple());
-      const b = unit(faces[adj[1]].normalAt(p).toTuple());
+      const va = faces[adj[0]].normalAt(p);
+      const vb = faces[adj[1]].normalAt(p);
+      const a = unit(va.toTuple());
+      const b = unit(vb.toTuple());
+      va.delete();
+      vb.delete();
       p.delete();
       const cross = Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]);
       const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -203,6 +224,8 @@ export function edgeKinds(named: NamedShape): Uint8Array {
       return EDGE_NORMAL;
     }
   });
+  edgeKindsCache.set(named, kinds);
+  return kinds;
 }
 
 // ---------------------------------------------------------------- huellas y referencias

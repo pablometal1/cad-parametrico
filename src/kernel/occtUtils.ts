@@ -45,12 +45,18 @@ export function describeError(err: unknown): string {
   return String(err);
 }
 
-/** Verifica la validez topológica y geométrica del sólido resultante. */
+const validCache = new WeakMap<AnyShape, boolean>();
+
+/** Verifica la validez topológica y geométrica del sólido resultante (cacheada por instancia). */
 export function isValidShape(shape: AnyShape): boolean {
+  const cached = validCache.get(shape);
+  if (cached !== undefined) return cached;
   const oc = getOC();
   const analyzer = new oc.BRepCheck_Analyzer(shape.wrapped, true, false, false);
   try {
-    return analyzer.IsValid();
+    const ok = analyzer.IsValid();
+    validCache.set(shape, ok);
+    return ok;
   } finally {
     analyzer.delete();
   }
