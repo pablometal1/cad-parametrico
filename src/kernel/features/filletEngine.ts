@@ -74,6 +74,8 @@ export interface EdgeFeatureSpec {
   variable: boolean;
   /** Si se pasa, el motor anota acá cuando aplicó una medida menor que la pedida. */
   report?: EdgeFeatureReport;
+  /** Modo vista previa interactiva (arrastre): acorta las búsquedas pesadas para mantener fluidez. */
+  preview?: boolean;
 }
 
 /** Objetivo de redondeo/chaflán para una arista, con huella geométrica para re-ubicarla tras pasos intermedios. */
@@ -1074,8 +1076,14 @@ function tryAdaptiveClamping(
       const adaptiveRadii: number[] = [];
       let allHaveMax = true;
       let anyClamped = false;
+      const adaptiveStart = performance.now();
+      const adaptiveBudgetMs = spec.preview ? 350 : 2000;
 
       for (let k = 0; k < indices.length; k++) {
+        if (performance.now() - adaptiveStart > adaptiveBudgetMs) {
+          allHaveMax = false;
+          break;
+        }
         const idx = indices[k];
         if (engineEdgeFeatureWorks(input, [idx], spec.isFillet, spec.size)) {
           adaptiveRadii.push(spec.size);
@@ -1359,7 +1367,9 @@ function bisectSingleEdgeMax(
     let lo = failed * 0.02;
     if (!engineEdgeFeatureWorks(input, [edgeIdx], spec.isFillet, lo)) return null;
     let hi = failed;
-    for (let k = 0; k < 8; k++) {
+    const start = performance.now();
+    const budgetMs = spec.preview ? 200 : 1500;
+    for (let k = 0; k < 8 && (k === 0 || performance.now() - start < budgetMs); k++) {
       if (hi - lo < BISECT_TOL(lo)) break;
       const mid = (lo + hi) / 2;
       if (engineEdgeFeatureWorks(input, [edgeIdx], spec.isFillet, mid)) lo = mid;
@@ -1382,7 +1392,9 @@ function bisectGroupMax(
     let lo = spec.size * 0.01;
     if (!engineEdgeFeatureWorks(input, indices, spec.isFillet, lo)) return null;
     let hi = spec.size;
-    for (let k = 0; k < 9; k++) {
+    const start = performance.now();
+    const budgetMs = spec.preview ? 250 : 1500;
+    for (let k = 0; k < 9 && (k === 0 || performance.now() - start < budgetMs); k++) {
       if (hi - lo < BISECT_TOL(lo)) break;
       const mid = (lo + hi) / 2;
       if (engineEdgeFeatureWorks(input, indices, spec.isFillet, mid)) lo = mid;

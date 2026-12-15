@@ -15,7 +15,11 @@ export function runEdgeFeature(feature: FilletFeature | ChamferFeature, input: N
  * Redondeo o chaflán, con el aviso para el historial si la medida pedida no entraba y el motor
  * aplicó una menor (nunca se reduce en silencio).
  */
-export function runEdgeFeatureNoted(feature: FilletFeature | ChamferFeature, input: NamedShape | null): { shape: NamedShape; warning?: string } {
+export function runEdgeFeatureNoted(
+  feature: FilletFeature | ChamferFeature,
+  input: NamedShape | null,
+  preview = false,
+): { shape: NamedShape; warning?: string } {
   const isFillet = feature.type === 'fillet';
   const size = isFillet ? feature.radius : feature.distance;
   const what = isFillet ? 'redondear' : 'achaflanar';
@@ -37,6 +41,7 @@ export function runEdgeFeatureNoted(feature: FilletFeature | ChamferFeature, inp
       size2,
       variable,
       report,
+      preview,
     });
   } catch {
     result = null;
@@ -49,11 +54,14 @@ export function runEdgeFeatureNoted(feature: FilletFeature | ChamferFeature, inp
     );
   }
   // Busca el valor más grande que sí entra, para que el mensaje diga cuánto probar.
+  // En vista previa interactiva (arrastre) se omite para no trabar la respuesta.
   let max: number | null = null;
-  try {
-    max = largestThatWorks(size, (v) => edgeFeatureWorks(input, indices, isFillet, v));
-  } catch {
-    max = null;
+  if (!preview) {
+    try {
+      max = largestThatWorks(size, (v) => edgeFeatureWorks(input, indices, isFillet, v));
+    } catch {
+      max = null;
+    }
   }
   const action = isFillet ? `redondear con radio ${fmtNum(size)} mm` : `achaflanar con ${fmtNum(size)} mm`;
   const hint =
@@ -81,7 +89,7 @@ export function edgeFeatureWorks(input: NamedShape, indices: number[], isFillet:
 
 /**
  * Mayor valor en (0, failed) para el que `works` da verdadero, por bisección. null si ni
- * siquiera el 1 % funciona. Se corta a los 1.5 s para no trabar el recálculo en piezas grandes.
+ * siquiera el 1 % funciona. Se corta a los 700 ms para no trabar el recálculo en piezas grandes.
  */
 export function largestThatWorks(failed: number, works: (v: number) => boolean): number | null {
   try {
@@ -89,11 +97,11 @@ export function largestThatWorks(failed: number, works: (v: number) => boolean):
     if (!works(lo)) return null;
     let hi = failed;
     const start = performance.now();
-    for (let k = 0; k < 12 && performance.now() - start < 1500; k++) {
+    for (let k = 0; k < 10 && performance.now() - start < 700; k++) {
       const mid = (lo + hi) / 2;
       if (works(mid)) lo = mid;
       else hi = mid;
-      if (hi - lo < Math.max(0.005, failed * 0.002)) break;
+      if (hi - lo < Math.max(0.01, failed * 0.002)) break;
     }
     return lo;
   } catch {
@@ -108,7 +116,7 @@ export function fmtMax(v: number) {
 }
 
 /** Vaciado hacia adentro con el espesor dado, quitando las caras referenciadas. */
-export function runShell(feature: ShellFeature, input: NamedShape | null): NamedShape {
+export function runShell(feature: ShellFeature, input: NamedShape | null, preview = false): NamedShape {
   if (!input) throw new FeatureError('No hay un sólido para vaciar');
   if (!(feature.thickness > 0)) throw new FeatureError(`El espesor debe ser mayor que 0 (es ${feature.thickness})`);
 
@@ -131,7 +139,7 @@ export function runShell(feature: ShellFeature, input: NamedShape | null): Named
   } catch (err) {
     run?.result.delete();
     if (err instanceof FeatureError && !err.message.endsWith('no es un sólido válido')) throw err;
-    const max = largestThatWorks(feature.thickness, (t) => shellWorks(input, removed, t));
+    const max = preview ? null : largestThatWorks(feature.thickness, (t) => shellWorks(input, removed, t));
     const t = fmtNum(feature.thickness);
     const hint =
       max === null
@@ -326,7 +334,7 @@ function shellByCut(
  * existen) y se resta de la pieza real. Ejemplo: caja vaciada + tubo unido a un costado; vaciar el
  * tubo lo deja hueco y conectado con el interior de la caja.
  */
-export function runShellOver(feature: ShellFeature, input: NamedShape | null, solid: NamedShape): NamedShape {
+export function runShellOver(feature: ShellFeature, input: NamedShape | null, solid: NamedShape, preview = false): NamedShape {
   if (!input) throw new FeatureError('No hay un sólido para vaciar');
   if (!(feature.thickness > 0)) throw new FeatureError(`El espesor debe ser mayor que 0 (es ${feature.thickness})`);
   const skip = new Set(feature.faces.map((ref) => resolveFace(input, ref)));
@@ -344,12 +352,14 @@ export function runShellOver(feature: ShellFeature, input: NamedShape | null, so
   const { r, release } = attempt(feature.thickness);
   try {
     if (!r) {
-      const max = largestThatWorks(feature.thickness, (t) => {
-        const a = attempt(t);
-        a.r?.result.delete();
-        a.release();
-        return !!a.r;
-      });
+      const max = preview
+        ? null
+        : largestThatWorks(feature.thickness, (t) => {
+            const a = attempt(t);
+            a.r?.result.delete();
+            a.release();
+            return !!a.r;
+          });
       const t = fmtNum(feature.thickness);
       throw new FeatureError(
         max === null

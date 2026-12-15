@@ -89,6 +89,7 @@ interface Context {
   curves: Map<FeatureId, Curve3dGeometry>;
   doc: CadDocument;
   index: number;
+  preview: boolean;
 }
 
 export class RecomputeEngine {
@@ -118,7 +119,8 @@ export class RecomputeEngine {
   /**
    * @param exprErrors Features cuyas expresiones no se pudieron evaluar: quedan en error sin calcularse.
    */
-  run(doc: CadDocument, exprErrors: ReadonlyMap<FeatureId, string> = new Map()): RecomputeOutput {
+  run(doc: CadDocument, exprErrors: ReadonlyMap<FeatureId, string> = new Map(), options?: { preview?: boolean }): RecomputeOutput {
+    const preview = options?.preview ?? false;
     const active = activeCount(doc);
     const results: FeatureResult[] = [];
     const sketches = new Map<FeatureId, EvaluatedSketch>();
@@ -146,7 +148,7 @@ export class RecomputeEngine {
         return;
       }
 
-      const ctx: Context = { input: current, sketches, planes, curves, doc, index };
+      const ctx: Context = { input: current, sketches, planes, curves, doc, index, preview };
       this.lastInputs.set(feature.id, current);
       const exprError = exprErrors.get(feature.id);
       if (exprError) {
@@ -172,9 +174,14 @@ export class RecomputeEngine {
       } else {
         e = this.compute(feature, ctx, key);
       }
-      versions.unshift(e);
-      for (const old of versions.splice(CACHE_VERSIONS)) this.release(old);
-      this.cache.set(feature.id, versions);
+      // En modo preview no se cachean errores porque omiten búsquedas de diagnóstico (p. ej. radio máximo sugerido).
+      if (!preview || e.status !== 'error') {
+        versions.unshift(e);
+        for (const old of versions.splice(CACHE_VERSIONS)) this.release(old);
+        this.cache.set(feature.id, versions);
+      } else if (versions.length > 0) {
+        this.cache.set(feature.id, versions);
+      }
       if (e.sketch) sketches.set(feature.id, e.sketch);
       if (e.plane) {
         planes.set(feature.id, e.plane);
@@ -228,7 +235,7 @@ export class RecomputeEngine {
       (f.type === 'fillet' && f.radius <= feature.thickness * (1 + 1e-6)) ||
       (f.type === 'chamfer' && f.distance * (1 + Math.SQRT1_2) <= feature.thickness * (1 + 1e-6));
     const small = before.filter((f) => vanishes(f) && inPart(f));
-    if (prior.length === 0 && small.length === 0) return runShell(feature, input);
+    if (prior.length === 0 && small.length === 0) return runShell(feature, input, ctx.preview);
 
     const ids = new Set([...prior, ...small].map((f) => f.id));
     const sub = new RecomputeEngine();
@@ -242,17 +249,17 @@ export class RecomputeEngine {
       const usable = out.shape && out.results.every((r) => r.status === 'ok' || r.status === 'suppressed');
       if (usable) {
         try {
-          return runShellOver(feature, input, out.shape!);
+          return runShellOver(feature, input, out.shape!, ctx.preview);
         } catch (overErr) {
           // Si tampoco sale el vaciado común, el error útil es el de este intento.
           try {
-            return runShell(feature, input);
+            return runShell(feature, input, ctx.preview);
           } catch {
             throw overErr;
           }
         }
       }
-      return runShell(feature, input);
+      return runShell(feature, input, ctx.preview);
     } finally {
       sub.dispose();
     }
@@ -290,7 +297,7 @@ export class RecomputeEngine {
         case 'fillet':
         case 'chamfer':
           {
-            const r = runEdgeFeatureNoted(feature, ctx.input);
+            const r = runEdgeFeatureNoted(feature, ctx.input, ctx.preview);
             return { ...ok(r.shape), warning: r.warning };
           }
         case 'shell':

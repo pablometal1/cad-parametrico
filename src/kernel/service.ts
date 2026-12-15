@@ -52,7 +52,7 @@ export class KernelService implements Record<keyof KernelApi, (...a: never[]) =>
     const t0 = performance.now();
     const isPreview = options?.preview ?? false;
     const evaluated = evaluateDocument(doc);
-    const { results, shape, sketches, planes, curves, references } = this.engine.run(evaluated.doc, evaluated.errors);
+    const { results, shape, sketches, planes, curves, references } = this.engine.run(evaluated.doc, evaluated.errors, { preview: isPreview });
     this.current = shape;
     // En modo vista previa interactiva (arrastre), genera una malla rápida de baja resolución sin contaminar la caché definitiva.
     const mesh = shape ? copyMesh(isPreview ? meshForDisplay(shape, true) : memo(this.meshes, shape, () => meshForDisplay(shape, false))) : null;
