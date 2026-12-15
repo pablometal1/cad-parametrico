@@ -1,5 +1,6 @@
 // Campos de formulario del panel de parámetros. Confirman el valor con Enter o al salir del campo.
-import { createEffect, createSignal, For, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, Show, type JSX } from 'solid-js';
+import { Icon, tip, type IconName } from './icons';
 
 /** Acepta coma o punto como separador decimal. */
 export function parseNumber(text: string): number | null {
@@ -105,6 +106,50 @@ export function SelectField<T extends string>(props: {
         </select>
       </span>
     </label>
+  );
+}
+
+export interface IconToggleOption<T extends string> {
+  value: T;
+  label: string;
+  desc?: string;
+  icon?: IconName;
+  /** Etiqueta corta si no usa ícono (p. ej. X / Y / Z o XY / XZ / YZ). */
+  short?: string;
+  /** Color de acento opcional (p. ej. ejes X rojo, Y verde, Z azul). */
+  color?: string;
+}
+
+/** Selector segmentado por botones con íconos y tooltips (1 clic, reemplaza desplegables cortos). */
+export function IconToggleField<T extends string>(props: {
+  label: string;
+  value: T;
+  options: readonly IconToggleOption<T>[];
+  onChange: (v: T) => void;
+}): JSX.Element {
+  return (
+    <div class="field">
+      <span class="field-label">{props.label}</span>
+      <div class="field-input icon-toggle" role="radiogroup" aria-label={props.label}>
+        <For each={props.options}>
+          {(o) => (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={props.value === o.value}
+              classList={{ active: props.value === o.value }}
+              style={o.color ? { '--opt-color': o.color } : undefined}
+              onClick={() => props.onChange(o.value)}
+              {...tip(o.label, undefined, o.desc)}
+            >
+              <Show when={o.icon} fallback={<span>{o.short ?? o.label}</span>}>
+                {(name) => <Icon name={name()} size={15} />}
+              </Show>
+            </button>
+          )}
+        </For>
+      </div>
+    </div>
   );
 }
 

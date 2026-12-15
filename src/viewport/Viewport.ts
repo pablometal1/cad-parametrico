@@ -115,11 +115,23 @@ export class Viewport {
   private projectionButton: HTMLButtonElement | null = null;
   private shadingButton: HTMLButtonElement | null = null;
   private shadingMenu: HTMLDivElement | null = null;
+  /** Vista en corte (Section View): plano de recorte visual sin alterar la geometría. */
+  private sectionEnabled = false;
+  private sectionAxis: 'X' | 'Y' | 'Z' = 'Y';
+  private sectionFlip = false;
+  private sectionPos = 0;
+  private modelMinZ = 0;
+  private readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private sectionButton: HTMLButtonElement | null = null;
+  private sectionPanel: HTMLDivElement | null = null;
+  private sectionRange: HTMLInputElement | null = null;
+  private sectionValLabel: HTMLSpanElement | null = null;
   /** Sombreado de las caras (estándar o modos de análisis); se recuerda en este navegador. */
   private shading: ShadingMode = loadShading();
 
   constructor(private readonly container: HTMLElement, private readonly events: ViewportEvents = {}) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.setClearColor(0x1e2228);
     container.appendChild(this.renderer.domElement);
@@ -221,15 +233,19 @@ export class Viewport {
     geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
     geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(data.positions.length), 3));
     geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geom.computeBoundingBox();
     geom.computeBoundingSphere();
+    this.modelMinZ = geom.boundingBox ? geom.boundingBox.min.z : 0;
+    const clipPlanes = this.sectionEnabled ? [this.clipPlane] : [];
 
-    this.mesh = new THREE.Mesh(geom, createFaceMaterial(this.shading));
+    this.mesh = new THREE.Mesh(geom, createFaceMaterial(this.shading, this.modelMinZ, clipPlanes));
     this.modelGroup.add(this.mesh);
 
     const eg = new THREE.BufferGeometry();
     eg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(linePos), 3));
     eg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(lineCol), 3));
-    this.edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ vertexColors: true }));
+    this.edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ vertexColors: true, clippingPlanes: clipPlanes }));
+    this.syncSectionRange();
     this.modelGroup.add(this.edges);
 
     this.hovered = null;
@@ -747,7 +763,143 @@ export class Viewport {
     bar.appendChild(menu);
     this.shadingMenu = menu;
     this.updateShadingButton();
+
+    // Vista en corte (Section View): botón y panel desplegable.
+    this.sectionButton = button('split', 'Vista en corte', '', () => this.toggleSectionPanel());
+    this.sectionButton.classList.add('shading-btn');
+    this.sectionButton.innerHTML = `${iconMarkup('split', 14)}<span>Corte</span>`;
+    this.sectionButton.dataset.desc = 'Cortar visualmente la pieza con un plano para ver el interior sin modificar el modelo';
+
+    const secPanel = document.createElement('div');
+    secPanel.className = 'section-panel';
+    secPanel.hidden = true;
+
+    const topRow = document.createElement('div');
+    topRow.className = 'section-row';
+    const toggleBtn = document.createElement('button');
+    toggleBtn.textContent = 'Activar';
+    toggleBtn.dataset.role = 'toggle';
+    toggleBtn.addEventListener('click', () => {
+      this.setSectionEnabled(!this.sectionEnabled);
+    });
+    topRow.appendChild(toggleBtn);
+
+    for (const ax of ['X', 'Y', 'Z'] as const) {
+      const ab = document.createElement('button');
+      ab.textContent = ax;
+      ab.dataset.axis = ax;
+      ab.addEventListener('click', () => {
+        this.sectionAxis = ax;
+        this.syncSectionRange(true);
+        if (!this.sectionEnabled) this.setSectionEnabled(true);
+        else this.applySectionPlane();
+      });
+      topRow.appendChild(ab);
+    }
+
+    const flipBtn = document.createElement('button');
+    flipBtn.textContent = '⇄';
+    flipBtn.title = 'Invertir lado del corte';
+    flipBtn.addEventListener('click', () => {
+      this.sectionFlip = !this.sectionFlip;
+      this.applySectionPlane();
+    });
+    topRow.appendChild(flipBtn);
+    secPanel.appendChild(topRow);
+
+    const sliderRow = document.createElement('div');
+    sliderRow.className = 'section-slider';
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = '-50';
+    range.max = '50';
+    range.step = '0.5';
+    range.value = '0';
+    range.addEventListener('input', () => {
+      this.sectionPos = Number(range.value);
+      if (!this.sectionEnabled) this.setSectionEnabled(true);
+      else this.applySectionPlane();
+    });
+    const valLbl = document.createElement('span');
+    valLbl.textContent = '0 mm';
+    sliderRow.appendChild(range);
+    sliderRow.appendChild(valLbl);
+    secPanel.appendChild(sliderRow);
+
+    bar.appendChild(secPanel);
+    this.sectionPanel = secPanel;
+    this.sectionRange = range;
+    this.sectionValLabel = valLbl;
+    this.updateSectionUI();
     return bar;
+  }
+
+  private toggleSectionPanel(open = this.sectionPanel?.hidden === true) {
+    if (!this.sectionPanel) return;
+    this.sectionPanel.hidden = !open;
+    if (open) {
+      this.toggleShadingMenu(false);
+      this.syncSectionRange(!this.sectionEnabled);
+      if (!this.sectionEnabled) this.setSectionEnabled(true);
+    }
+    this.updateSectionUI();
+  }
+
+  private setSectionEnabled(enabled: boolean) {
+    this.sectionEnabled = enabled;
+    if (enabled) this.syncSectionRange(false);
+    this.applySectionPlane();
+    this.updateSectionUI();
+  }
+
+  private syncSectionRange(center = false) {
+    if (!this.sectionRange || !this.mesh) return;
+    const box = this.mesh.geometry.boundingBox;
+    if (!box) return;
+    const k = this.sectionAxis === 'X' ? 'x' : this.sectionAxis === 'Y' ? 'y' : 'z';
+    const lo = Math.floor(box.min[k] - 2);
+    const hi = Math.ceil(box.max[k] + 2);
+    this.sectionRange.min = String(lo);
+    this.sectionRange.max = String(hi);
+    this.sectionRange.step = String(Math.max(0.1, Math.round(((hi - lo) / 200) * 10) / 10));
+    if (center || this.sectionPos < lo || this.sectionPos > hi) {
+      this.sectionPos = Math.round(((box.min[k] + box.max[k]) / 2) * 10) / 10;
+    }
+    this.sectionRange.value = String(this.sectionPos);
+    if (this.sectionEnabled) this.applySectionPlane();
+  }
+
+  private applySectionPlane() {
+    const sign = this.sectionFlip ? 1 : -1;
+    const nx = this.sectionAxis === 'X' ? sign : 0;
+    const ny = this.sectionAxis === 'Y' ? sign : 0;
+    const nz = this.sectionAxis === 'Z' ? sign : 0;
+    this.clipPlane.set(new THREE.Vector3(nx, ny, nz), -sign * this.sectionPos);
+    const planes = this.sectionEnabled ? [this.clipPlane] : [];
+    if (this.mesh) {
+      (this.mesh.material as THREE.Material).dispose();
+      this.mesh.material = createFaceMaterial(this.shading, this.modelMinZ, planes);
+      this.repaint();
+    }
+    if (this.edges) {
+      (this.edges.material as THREE.LineBasicMaterial).clippingPlanes = planes;
+      (this.edges.material as THREE.LineBasicMaterial).needsUpdate = true;
+    }
+    if (this.sectionValLabel) this.sectionValLabel.textContent = `${Math.round(this.sectionPos * 10) / 10} mm`;
+    this.needsRender = true;
+  }
+
+  private updateSectionUI() {
+    this.sectionButton?.classList.toggle('active', this.sectionEnabled);
+    const toggleBtn = this.sectionPanel?.querySelector('[data-role="toggle"]') as HTMLButtonElement | null;
+    if (toggleBtn) {
+      toggleBtn.textContent = this.sectionEnabled ? 'Off' : 'On';
+      toggleBtn.classList.toggle('active', this.sectionEnabled);
+    }
+    for (const btn of this.sectionPanel?.querySelectorAll('[data-axis]') ?? []) {
+      btn.classList.toggle('active', (btn as HTMLElement).dataset.axis === this.sectionAxis);
+    }
+    if (this.sectionValLabel) this.sectionValLabel.textContent = `${Math.round(this.sectionPos * 10) / 10} mm`;
   }
 
   get shadingMode(): ShadingMode {
@@ -765,7 +917,7 @@ export class Viewport {
     }
     if (this.mesh) {
       (this.mesh.material as THREE.Material).dispose();
-      this.mesh.material = createFaceMaterial(mode);
+      this.mesh.material = createFaceMaterial(mode, this.modelMinZ, this.sectionEnabled ? [this.clipPlane] : []);
       this.repaint();
     }
     this.updateShadingButton();

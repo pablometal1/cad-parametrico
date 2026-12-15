@@ -4,7 +4,7 @@ import {
   DOCUMENT_FORMAT, DOCUMENT_VERSION,
   type CadDocument, type ChamferFeature, type EdgeRef, type ExtrudeFeature, type FaceRef, type Feature, type FeatureId,
   type FeatureType, type FilletFeature, type Parameter, type PatternFeature, type MirrorFeature, type BasePlane, type ProfileFeature, type RevolveFeature, type BodyFeature, type SweepFeature, type LoftFeature, type LoftSection, type PlaneFeature, type PlaneReference, type HoleFeature, type ThreadFeature, type ImportFeature, type ShellFeature, type SketchFeature,
-  type PushPullFeature, type DraftFeature, type PatchFeature, type DomeFeature, type Curve3dFeature, type VertexRef, type CombineFeature, type SplitFeature, type MoveFeature, type LengthUnit,
+  type PushPullFeature, type OffsetFaceFeature, type DraftFeature, type CombineFeature, type SplitFeature, type MoveFeature, type PatchFeature, type DomeFeature, type Curve3dFeature, type HelixFeature, type LipGrooveFeature, type EmbossFeature, type VertexRef, type LengthUnit,
 } from './types';
 
 export function emptyDocument(): CadDocument {
@@ -107,6 +107,7 @@ export const TYPE_LABELS: Record<FeatureType, string> = {
   thread: 'Rosca',
   import: 'Importado',
   pushpull: 'Empujar',
+  offsetface: 'Desfase',
   draft: 'Desmoldeo',
   combine: 'Combinar',
   split: 'División',
@@ -114,6 +115,9 @@ export const TYPE_LABELS: Record<FeatureType, string> = {
   patch: 'Parche',
   dome: 'Abombado',
   curve3d: 'Curva3D',
+  helix: 'Hélice',
+  lipgroove: 'Encastre',
+  emboss: 'Relieve',
 };
 
 /** Nombre libre con numeración incremental por tipo: Extrusión1, Extrusión2… */
@@ -171,10 +175,15 @@ export function sketchesUsedBy(f: Feature): FeatureId[] {
     case 'revolve':
       return [f.sketch];
     case 'sweep':
-      return [f.profile, f.path];
+      return [
+        ...(!f.profileFace && f.profile ? [f.profile] : []),
+        ...(!f.pathEdges?.length && f.path ? [f.path] : []),
+      ];
     case 'loft':
       return [...f.sections.filter((x): x is FeatureId => typeof x === 'string'), ...(f.spine ? [f.spine] : [])];
     case 'hole':
+      return [f.sketch];
+    case 'emboss':
       return [f.sketch];
     default:
       return [];
@@ -229,8 +238,12 @@ function idsInRefName(name: string): FeatureId[] {
  */
 export function requiredFeatures(f: Feature): Set<FeatureId> {
   const req = new Set<FeatureId>(sketchesUsedBy(f));
-  if (f.type === 'pattern' || f.type === 'mirror') req.add(f.source);
   const names: string[] = [];
+  if (f.type === 'pattern') {
+    req.add(f.source);
+    if (f.pathEdges) names.push(...f.pathEdges.map((e) => e.name));
+  }
+  if (f.type === 'mirror' && !f.wholeBody && f.source) req.add(f.source);
   if (f.type === 'sketch' && f.plane.kind === 'face') names.push(f.plane.face.name);
   if (f.type === 'sketch' && f.plane.kind === 'plane') req.add(f.plane.plane);
   if (f.type === 'sketch') {
@@ -243,6 +256,13 @@ export function requiredFeatures(f: Feature): Set<FeatureId> {
   if (f.type === 'shell') names.push(...f.faces.map((x) => x.name));
   if (f.type === 'thread') names.push(f.face.name);
   if (f.type === 'pushpull') names.push(...f.faces.map((x) => x.name));
+  if (f.type === 'offsetface') names.push(...f.faces.map((x) => x.name));
+  if (f.type === 'lipgroove') names.push(f.face.name);
+  if (f.type === 'emboss') names.push(f.face.name);
+  if (f.type === 'sweep') {
+    if (f.profileFace) names.push(f.profileFace.name);
+    if (f.pathEdges) names.push(...f.pathEdges.map((e) => e.name));
+  }
   if (f.type === 'draft') names.push(...f.faces.map((x) => x.name), f.neutral.name);
   if (f.type === 'combine') names.push(f.target.name, ...f.tools.map((x) => x.name));
   if (f.type === 'split') {
@@ -351,12 +371,28 @@ export function makePattern(doc: CadDocument, source: FeatureId, overrides: Part
   return { ...base(doc, 'pattern'), source, kind: 'linear', axis: 'X', count: 3, spacing: 20, angle: 360, ...overrides };
 }
 
-export function makeMirror(doc: CadDocument, source: FeatureId, plane: BasePlane = 'YZ'): MirrorFeature {
-  return { ...base(doc, 'mirror'), source, plane };
+export function makeMirror(doc: CadDocument, source: FeatureId, plane: BasePlane = 'YZ', overrides: Partial<Omit<MirrorFeature, 'type'>> = {}): MirrorFeature {
+  return { ...base(doc, 'mirror'), source, plane, ...overrides };
 }
 
 export function makePushPull(doc: CadDocument, faces: FaceRef[], distance = 5): PushPullFeature {
   return { ...base(doc, 'pushpull'), faces, distance };
+}
+
+export function makeOffsetFace(doc: CadDocument, faces: FaceRef[], distance = 3): OffsetFaceFeature {
+  return { ...base(doc, 'offsetface'), faces, distance };
+}
+
+export function makeHelix(doc: CadDocument, overrides: Partial<Omit<HelixFeature, 'type'>> = {}): HelixFeature {
+  return { ...base(doc, 'helix'), radius: 15, pitch: 8, turns: 3, axis: 'Z', handedness: 'right', ...overrides };
+}
+
+export function makeLipGroove(doc: CadDocument, face: FaceRef, overrides: Partial<Omit<LipGrooveFeature, 'type'>> = {}): LipGrooveFeature {
+  return { ...base(doc, 'lipgroove'), face, kind: 'lip', height: 2, width: 1.2, clearance: 0.2, ...overrides };
+}
+
+export function makeEmboss(doc: CadDocument, sketch: FeatureId, face: FaceRef, overrides: Partial<Omit<EmbossFeature, 'type'>> = {}): EmbossFeature {
+  return { ...base(doc, 'emboss'), sketch, face, depth: 1, angle: 0, offsetZ: 0, ...overrides };
 }
 
 export function makeDraft(doc: CadDocument, faces: FaceRef[], neutral: FaceRef, angle = 3): DraftFeature {
@@ -414,7 +450,7 @@ export function makeImport(doc: CadDocument, fileName: string, format: ImportFea
 }
 
 export function makeSweep(doc: CadDocument, profile: FeatureId, path: FeatureId, overrides: Partial<Omit<SweepFeature, 'type'>> = {}): SweepFeature {
-  return { ...base(doc, 'sweep'), profile, path, operation: hasSolidBefore(doc) ? 'join' : 'new', ...overrides };
+  return { ...base(doc, 'sweep'), profile, path, extent: 100, operation: hasSolidBefore(doc) ? 'join' : 'new', ...overrides };
 }
 
 export function makeLoft(doc: CadDocument, sections: LoftSection[], overrides: Partial<Omit<LoftFeature, 'type'>> = {}): LoftFeature {
@@ -687,6 +723,50 @@ export function scaleDocument(doc: CadDocument, factor: number): CadDocument {
           ...pp,
           distance: s(pp.distance),
           faces: pp.faces.map((face) => scaleFaceRef(face, s, factor)),
+        } as Feature;
+      }
+      case 'sweep': {
+        const sw = baseScaled as SweepFeature;
+        return {
+          ...sw,
+          ...(sw.profileFace ? { profileFace: scaleFaceRef(sw.profileFace, s, factor) } : {}),
+          ...(sw.pathEdges ? { pathEdges: sw.pathEdges.map((e) => scaleEdgeRef(e, s)) } : {}),
+        } as Feature;
+      }
+      case 'offsetface': {
+        const of = baseScaled as OffsetFaceFeature;
+        return {
+          ...of,
+          distance: s(of.distance),
+          faces: of.faces.map((face) => scaleFaceRef(face, s, factor)),
+        } as Feature;
+      }
+      case 'helix': {
+        const hx = baseScaled as HelixFeature;
+        return {
+          ...hx,
+          radius: s(hx.radius),
+          ...(hx.radiusEnd !== undefined ? { radiusEnd: s(hx.radiusEnd) } : {}),
+          pitch: s(hx.pitch),
+        } as Feature;
+      }
+      case 'lipgroove': {
+        const lg = baseScaled as LipGrooveFeature;
+        return {
+          ...lg,
+          face: scaleFaceRef(lg.face, s, factor),
+          height: s(lg.height),
+          width: s(lg.width),
+          clearance: s(lg.clearance),
+        } as Feature;
+      }
+      case 'emboss': {
+        const em = baseScaled as EmbossFeature;
+        return {
+          ...em,
+          face: scaleFaceRef(em.face, s, factor),
+          depth: s(em.depth),
+          offsetZ: s(em.offsetZ),
         } as Feature;
       }
       case 'draft': {

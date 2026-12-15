@@ -93,10 +93,10 @@ describe('empujar / tirar', () => {
     expect(solids(doc)).toBe(1);
   });
 
-  it('una cara curva no se puede empujar', () => {
+  it('una cara cilíndrica se puede empujar/tirar cambiando su radio', () => {
     const base = build({ profile: circle(5), distance: 10 });
-    const side = run(base, (s) => faceRefOf(s, s.shape.faces.findIndex((f) => f.geomType !== 'PLANE')));
-    expect(lastError(addFeature(base, makePushPull(base, [side], 1)))).toMatch(/planas/);
+    const side = run(base, (s) => faceRefOf(s, s.shape.faces.findIndex((f) => f.geomType === 'CYLINDRE')));
+    expect(vol(addFeature(base, makePushPull(base, [side], 1)))).toBeCloseTo(Math.PI * 36 * 10, 0);
   });
 });
 

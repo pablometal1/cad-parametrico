@@ -70,6 +70,7 @@ export type Manipulator =
       factor: number;
       value: number;
       min: number;
+      max?: number;
     }
   | {
       kind: 'angular';

@@ -270,30 +270,40 @@ export type GlobalAxis = 'X' | 'Y' | 'Z';
 export interface PatternFeature extends FeatureBase {
   type: 'pattern';
   source: FeatureId;
-  kind: 'linear' | 'circular';
+  kind: 'linear' | 'circular' | 'path';
   axis: GlobalAxis;
   count: number;
   /** Lineal: distancia entre copias (mm, puede ser negativa para el otro sentido). */
   spacing: number;
   /** Circular: ángulo total (360 = vuelta completa, copias equiespaciadas). */
   angle: number;
+  /** Por aristas: cadena de aristas del modelo sobre la que se reparten las copias. */
+  pathEdges?: EdgeRef[];
 }
 
-/** Simetría: refleja el cuerpo de una extrusión o revolución respecto de un plano base. */
+/** Simetría: refleja el cuerpo de una extrusión/revolución o el cuerpo completo respecto de un plano base. */
 export interface MirrorFeature extends FeatureBase {
   type: 'mirror';
   source: FeatureId;
   plane: BasePlane;
+  /** Si es true, refleja el sólido completo actual (ignora `source`). */
+  wholeBody?: boolean;
 }
 
 /**
- * Barrido: el perfil cerrado de un sketch recorre la trayectoria de otro sketch (una cadena de
- * líneas y arcos, abierta o cerrada). La orientación del perfil acompaña la curva (Frenet corregido).
+ * Barrido (incluye modo «Sígueme»): un perfil cerrado (sketch o cara plana del modelo) recorre
+ * una trayectoria (sketch o aristas conectadas del modelo) hasta `extent` % (por defecto 100 %).
  */
 export interface SweepFeature extends FeatureBase {
   type: 'sweep';
   profile: FeatureId;
+  /** Cara plana del modelo usada como perfil (tiene prioridad sobre `profile`). */
+  profileFace?: FaceRef;
   path: FeatureId;
+  /** Aristas del modelo usadas como trayectoria (tiene prioridad sobre `path`). */
+  pathEdges?: EdgeRef[];
+  /** Porcentaje del recorrido a barrer (1–100; omitido = 100 %). */
+  extent?: number;
   operation: BooleanOperation;
 }
 
@@ -404,11 +414,21 @@ export interface ImportFeature extends FeatureBase {
 }
 
 /**
- * Empujar/tirar (modelado directo, como Press Pull de Fusion): mueve caras planas `distance` mm
- * sobre su normal; positiva agrega material hacia afuera, negativa lo quita.
+ * Empujar/tirar (modelado directo): mueve caras planas `distance` mm sobre su normal;
+ * positiva agrega material hacia afuera, negativa lo quita.
  */
 export interface PushPullFeature extends FeatureBase {
   type: 'pushpull';
+  faces: FaceRef[];
+  distance: number;
+}
+
+/**
+ * Desfase de cara (Inset): proyecta el contorno de cada cara plana `distance` mm hacia adentro
+ * y divide la cara en marco perimetral + interior, listo para Empujar/tirar o Extruir.
+ */
+export interface OffsetFaceFeature extends FeatureBase {
+  type: 'offsetface';
   faces: FaceRef[];
   distance: number;
 }
@@ -510,10 +530,45 @@ export interface DomeFeature extends FeatureBase {
   height: number;
 }
 
+/** Hélice / espiral 3D paramétrica (usable como trayectoria en Barrido). */
+export interface HelixFeature extends FeatureBase {
+  type: 'helix';
+  radius: number;
+  /** Radio final (mm); si se omite o es igual a `radius`, hélice cilíndrica. */
+  radiusEnd?: number;
+  pitch: number;
+  turns: number;
+  axis: GlobalAxis;
+  handedness: 'right' | 'left';
+}
+
+/** Labio y ranura (Lip & Groove) en el borde plano de una caja vaciada para tapas con encastre. */
+export interface LipGrooveFeature extends FeatureBase {
+  type: 'lipgroove';
+  face: FaceRef;
+  kind: 'lip' | 'groove';
+  height: number;
+  width: number;
+  clearance: number;
+}
+
+/** Relieve o grabado sobre una cara cilíndrica (Emboss / Wrap). */
+export interface EmbossFeature extends FeatureBase {
+  type: 'emboss';
+  sketch: FeatureId;
+  face: FaceRef;
+  /** Positivo: relieve hacia afuera; negativo: grabado hacia adentro (mm). */
+  depth: number;
+  /** Posición angular alrededor del cilindro (grados). */
+  angle: number;
+  /** Desplazamiento a lo largo del eje del cilindro (mm). */
+  offsetZ: number;
+}
+
 export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | FilletFeature | ChamferFeature | ShellFeature
   | PatternFeature | MirrorFeature | SweepFeature | LoftFeature | PlaneFeature | HoleFeature | ThreadFeature | ImportFeature
-  | PushPullFeature | DraftFeature | CombineFeature | SplitFeature | MoveFeature | PatchFeature | DomeFeature | Curve3dFeature;
+  | PushPullFeature | OffsetFaceFeature | DraftFeature | CombineFeature | SplitFeature | MoveFeature | PatchFeature | DomeFeature | Curve3dFeature | HelixFeature | LipGrooveFeature | EmbossFeature;
 /** Features que repiten o reflejan otra. */
 export type CopyFeature = PatternFeature | MirrorFeature;
 /** Features que consumen un sketch. */

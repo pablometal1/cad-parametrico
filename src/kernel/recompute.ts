@@ -8,15 +8,18 @@ import { resolveEdge, resolveFace, ShapeTable, type NamedShape } from './naming'
 import { runExtrude } from './features/extrude';
 import { runRevolve } from './features/revolve';
 import { runEdgeFeatureNoted, runShell, runShellOver } from './features/dressup';
-import { runMirror, runPattern } from './features/copy';
-import { chainWire, runLoft, runSweep, type LoftSectionInput } from './features/sweep';
+import { runMirror, runMirrorBody, runPattern } from './features/copy';
+import { chainWire, runLoft, runSweep, type LoftSectionInput, type SweepPathInput, type SweepProfileInput } from './features/sweep';
 import type { Wire } from 'replicad';
 import { runHole } from './features/hole';
 import { describeThread, runThread, threadFace } from './features/thread';
 import { runImport } from './features/import';
-import { runDraft, runPushPull } from './features/direct';
+import { runDraft, runOffsetFace, runPushPull } from './features/direct';
 import { runCombine, runMove, runSplit } from './features/bodies';
 import { evaluateCurve3d, imprintCurve, runDome, runPatch, type Curve3dGeometry } from './features/surface';
+import { buildHelixWire, describeHelix, evaluateHelix } from './features/helix';
+import { runLipGroove } from './features/lipgroove';
+import { runEmboss } from './features/emboss';
 import type { BezierSegment } from '../document/curve3d';
 import { describeSketch, evaluateSketch, type EvaluatedSketch } from './features/sketch';
 import type { FeatureResult, FeatureStatus } from './protocol';
@@ -290,6 +293,10 @@ export class RecomputeEngine {
           if (imprinted) return { key, output: imprinted, owned: true, curve, status: 'ok', info, timeMs: elapsed(t0) };
           return { key, output: ctx.input, owned: false, curve, status: 'ok', info, timeMs: elapsed(t0) };
         }
+        case 'helix': {
+          const curve = evaluateHelix(feature);
+          return { key, output: ctx.input, owned: false, curve, status: 'ok', info: describeHelix(feature), timeMs: elapsed(t0) };
+        }
         case 'extrude':
           return ok(runExtrude(feature, resolveSketch(feature, ctx), ctx.input));
         case 'revolve':
@@ -304,19 +311,51 @@ export class RecomputeEngine {
           return ok(this.shell(feature, ctx));
         case 'pattern': {
           const { source, sketch } = resolveSource(feature, ctx);
-          return ok(runPattern(feature, source, sketch, ctx.input));
+          let pathEdges;
+          if (feature.kind === 'path' && feature.pathEdges?.length) {
+            if (!ctx.input) throw new FeatureError('No hay un sólido con las aristas del patrón');
+            const table = ShapeTable.edges(ctx.input.shape);
+            pathEdges = [...new Set(feature.pathEdges.map((r) => resolveEdge(ctx.input!, r)))].map((k) => table.items[k]);
+          }
+          return ok(runPattern(feature, source, sketch, ctx.input, pathEdges));
         }
         case 'mirror': {
+          if (feature.wholeBody) return ok(runMirrorBody(feature, ctx.input));
           const { source, sketch } = resolveSource(feature, ctx);
           return ok(runMirror(feature, source, sketch, ctx.input));
         }
-        case 'sweep':
-          return ok(runSweep(
-            feature,
-            resolveSketchById(feature.profile, 'el perfil de este barrido', ctx),
-            resolveSketchById(feature.path, 'la trayectoria de este barrido', ctx),
-            ctx.input,
-          ));
+        case 'sweep': {
+          let profile: SweepProfileInput;
+          if (feature.profileFace) {
+            if (!ctx.input) throw new FeatureError('El perfil es una cara del modelo, pero antes no hay un sólido');
+            const fi = resolveFace(ctx.input, feature.profileFace);
+            profile = { kind: 'face', face: ctx.input.shape.faces[fi] };
+          } else {
+            profile = { kind: 'sketch', sketch: resolveSketchById(feature.profile, 'el perfil de este barrido', ctx) };
+          }
+          let path: SweepPathInput;
+          let ownedPathWire: Wire | null = null;
+          if (feature.pathEdges?.length) {
+            if (!ctx.input) throw new FeatureError('La trayectoria son aristas del modelo, pero antes no hay un sólido');
+            const table = ShapeTable.edges(ctx.input.shape);
+            const edges = [...new Set(feature.pathEdges.map((r) => resolveEdge(ctx.input!, r)))].map((k) => table.items[k]);
+            path = { kind: 'edges', edges };
+          } else {
+            const pathFeat = ctx.doc.features.find((x) => x.id === feature.path);
+            if (pathFeat?.type === 'helix') {
+              if (pathFeat.suppressed) throw new FeatureError(`La hélice "${pathFeat.name}" está suprimida`);
+              ownedPathWire = buildHelixWire(pathFeat);
+              path = { kind: 'wire', wire: ownedPathWire };
+            } else {
+              path = { kind: 'sketch', sketch: resolveSketchById(feature.path, 'la trayectoria de este barrido', ctx) };
+            }
+          }
+          try {
+            return ok(runSweep(feature, profile, path, ctx.input));
+          } finally {
+            ownedPathWire?.delete();
+          }
+        }
         case 'thread': {
           const out = runThread(feature, ctx.input);
           // La cara se mide en la entrada (la rosca la reemplaza por el hilo).
@@ -332,6 +371,12 @@ export class RecomputeEngine {
         }
         case 'pushpull':
           return ok(runPushPull(feature, ctx.input));
+        case 'offsetface':
+          return ok(runOffsetFace(feature, ctx.input));
+        case 'lipgroove':
+          return ok(runLipGroove(feature, ctx.input));
+        case 'emboss':
+          return ok(runEmboss(feature, resolveSketchById(feature.sketch, 'el sketch de este relieve/grabado', ctx), ctx.input));
         case 'draft':
           return ok(runDraft(feature, ctx.input));
         case 'combine':
@@ -407,16 +452,23 @@ function dependencyState(feature: Feature, ctx: Context): string {
       resolveSketch(feature, ctx);
       return 'ok';
     }
-    if (feature.type === 'hole') {
+    if (feature.type === 'hole' || feature.type === 'emboss') {
       resolveSketchById(feature.sketch, 'un sketch', ctx);
       return 'ok';
     }
     if (feature.type === 'sweep' || feature.type === 'loft') {
       const ids = feature.type === 'sweep'
-        ? [feature.profile, feature.path]
+        ? [
+            ...(!feature.profileFace && feature.profile ? [feature.profile] : []),
+            ...(!feature.pathEdges?.length && feature.path && ctx.doc.features.find((x) => x.id === feature.path)?.type !== 'helix' ? [feature.path] : []),
+          ]
         : [...feature.sections.filter((x): x is FeatureId => typeof x === 'string'), ...(feature.spine ? [feature.spine] : [])];
       for (const id of ids) {
         resolveSketchById(id, 'un sketch', ctx);
+      }
+      if (feature.type === 'sweep' && !feature.pathEdges?.length && feature.path) {
+        const pf = ctx.doc.features.find((x) => x.id === feature.path);
+        if (pf?.type === 'helix') return 'ok' + featureFingerprint(pf);
       }
       return 'ok';
     }
@@ -424,7 +476,7 @@ function dependencyState(feature: Feature, ctx: Context): string {
       resolveCurves(feature.curves, ctx);
       return 'ok';
     }
-    if (feature.type === 'pattern' || feature.type === 'mirror') {
+    if (feature.type === 'pattern' || (feature.type === 'mirror' && !feature.wholeBody)) {
       // Incluye los parámetros de la feature de origen: si cambian, la copia se recalcula.
       const { source } = resolveSource(feature, ctx);
       return 'ok' + featureFingerprint(source);

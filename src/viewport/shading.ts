@@ -2,7 +2,7 @@
 // cámara), franjas de cebra (continuidad entre caras) y normales (orientación en el mundo).
 import * as THREE from 'three';
 
-export type ShadingMode = 'standard' | 'clay' | 'chrome' | 'zebra' | 'normals';
+export type ShadingMode = 'standard' | 'clay' | 'chrome' | 'zebra' | 'normals' | 'overhang';
 
 export const SHADING_MODES: { id: ShadingMode; label: string; desc: string }[] = [
   { id: 'standard', label: 'Estándar', desc: 'Iluminación normal' },
@@ -10,6 +10,7 @@ export const SHADING_MODES: { id: ShadingMode; label: string; desc: string }[] =
   { id: 'chrome', label: 'Cromo', desc: 'Matcap de horizonte: los quiebres de la normal cortan el reflejo' },
   { id: 'zebra', label: 'Cebra', desc: 'Franjas: cortadas = arista viva, quebradas = solo tangente, suaves = curvatura continua' },
   { id: 'normals', label: 'Normales', desc: 'Color según hacia dónde apunta la cara (X rojo, Y verde, Z azul); cara trasera en rojo' },
+  { id: 'overhang', label: 'Voladizos >45°', desc: 'Impresión 3D: rojo = voladizo >50° (requiere soportes), naranja = zona límite 45°–50°' },
 ];
 
 export function nextShading(mode: ShadingMode): ShadingMode {
@@ -117,23 +118,27 @@ const OFFSET = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits
 
 /** Franjas de cebra en el espacio de la cámara, según la elevación del reflejo. */
 const ZEBRA_VERTEX = /* glsl */ `
+  #include <clipping_planes_pars_vertex>
   varying vec3 vNormalV;
   varying vec3 vViewDir;
   varying vec3 vTint;
   void main() {
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     vNormalV = normalize(normalMatrix * normal);
-    vViewDir = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(-mv.xyz);
+    vViewDir = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(-mvPosition.xyz);
     vTint = color;
-    gl_Position = projectionMatrix * mv;
+    gl_Position = projectionMatrix * mvPosition;
+    #include <clipping_planes_vertex>
   }
 `;
 const ZEBRA_FRAGMENT = /* glsl */ `
+  #include <clipping_planes_pars_fragment>
   uniform float uStripes;
   varying vec3 vNormalV;
   varying vec3 vViewDir;
   varying vec3 vTint;
   void main() {
+    #include <clipping_planes_fragment>
     vec3 n = normalize(vNormalV);
     if (!gl_FrontFacing) n = -n;
     vec3 r = reflect(-normalize(vViewDir), n);
@@ -150,18 +155,23 @@ const ZEBRA_FRAGMENT = /* glsl */ `
 
 /** Normales en coordenadas del mundo como color; la cara trasera (normal invertida) en rojo. */
 const NORMALS_VERTEX = /* glsl */ `
+  #include <clipping_planes_pars_vertex>
   varying vec3 vNormalW;
   varying vec3 vTint;
   void main() {
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vTint = color;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+    #include <clipping_planes_vertex>
   }
 `;
 const NORMALS_FRAGMENT = /* glsl */ `
+  #include <clipping_planes_pars_fragment>
   varying vec3 vNormalW;
   varying vec3 vTint;
   void main() {
+    #include <clipping_planes_fragment>
     vec3 c = gl_FrontFacing ? normalize(vNormalW) * 0.5 + 0.5 : vec3(0.85, 0.08, 0.08);
     // Se muestra el valor crudo n·0.5+0.5: se pasa a lineal porque la salida lo convierte a sRGB.
     gl_FragColor = vec4(pow(c, vec3(2.2)) * vTint, 1.0);
@@ -169,24 +179,92 @@ const NORMALS_FRAGMENT = /* glsl */ `
   }
 `;
 
+/** Voladizos para impresión 3D: pinta >50° en rojo y 45°–50° en naranja (excluyendo la base). */
+const OVERHANG_VERTEX = /* glsl */ `
+  #include <clipping_planes_pars_vertex>
+  varying vec3 vNormalW;
+  varying vec3 vNormalV;
+  varying vec3 vWorldPos;
+  varying vec3 vTint;
+  void main() {
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vec4 mvPosition = viewMatrix * worldPos;
+    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vNormalV = normalize(normalMatrix * normal);
+    vWorldPos = worldPos.xyz;
+    vTint = color;
+    gl_Position = projectionMatrix * mvPosition;
+    #include <clipping_planes_vertex>
+  }
+`;
+const OVERHANG_FRAGMENT = /* glsl */ `
+  #include <clipping_planes_pars_fragment>
+  uniform float uMinZ;
+  varying vec3 vNormalW;
+  varying vec3 vNormalV;
+  varying vec3 vWorldPos;
+  varying vec3 vTint;
+  void main() {
+    #include <clipping_planes_fragment>
+    vec3 nw = normalize(vNormalW);
+    vec3 nv = normalize(vNormalV);
+    if (!gl_FrontFacing) {
+      // Interior expuesto por la vista en corte
+      vec3 inside = vec3(0.14, 0.17, 0.22) * (0.65 + 0.35 * abs(nv.z));
+      gl_FragColor = vec4(inside, 1.0);
+      #include <colorspace_fragment>
+      return;
+    }
+    float light = 0.38 + 0.52 * max(0.0, dot(nv, normalize(vec3(0.4, 0.5, 0.8)))) + 0.15 * max(0.0, -nv.y);
+    bool onBed = vWorldPos.z <= uMinZ + 0.15 && nw.z < -0.95;
+    vec3 baseCol = vec3(0.42, 0.48, 0.56);
+    if (!onBed && nw.z < -0.766) {
+      // > 50° respecto a la vertical: requiere soportes
+      baseCol = vec3(0.85, 0.08, 0.06);
+    } else if (!onBed && nw.z < -0.7071) {
+      // 45°–50°: zona límite de voladizo
+      baseCol = vec3(0.90, 0.42, 0.05);
+    }
+    gl_FragColor = vec4(baseCol * light * vTint, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
 /** Material de caras para un modo. Usa el color por vértice (resaltado de selección y hover). */
-export function createFaceMaterial(mode: ShadingMode): THREE.Material {
+export function createFaceMaterial(mode: ShadingMode, minZ = 0, clippingPlanes: THREE.Plane[] = []): THREE.Material {
+  const clip = { clipping: clippingPlanes.length > 0, clippingPlanes };
   switch (mode) {
     case 'clay':
     case 'chrome':
-      return new THREE.MeshMatcapMaterial({ matcap: matcapTexture(mode), vertexColors: true, ...OFFSET });
+      return new THREE.MeshMatcapMaterial({ matcap: matcapTexture(mode), vertexColors: true, clippingPlanes, ...OFFSET });
     case 'zebra':
       return new THREE.ShaderMaterial({
         vertexShader: ZEBRA_VERTEX,
         fragmentShader: ZEBRA_FRAGMENT,
         uniforms: { uStripes: { value: 14 } },
         vertexColors: true,
+        ...clip,
         ...OFFSET,
       });
     case 'normals':
-      return new THREE.ShaderMaterial({ vertexShader: NORMALS_VERTEX, fragmentShader: NORMALS_FRAGMENT, vertexColors: true, ...OFFSET });
+      return new THREE.ShaderMaterial({
+        vertexShader: NORMALS_VERTEX,
+        fragmentShader: NORMALS_FRAGMENT,
+        vertexColors: true,
+        ...clip,
+        ...OFFSET,
+      });
+    case 'overhang':
+      return new THREE.ShaderMaterial({
+        vertexShader: OVERHANG_VERTEX,
+        fragmentShader: OVERHANG_FRAGMENT,
+        uniforms: { uMinZ: { value: minZ } },
+        vertexColors: true,
+        ...clip,
+        ...OFFSET,
+      });
     default:
-      return new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.05, roughness: 0.65, ...OFFSET });
+      return new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.05, roughness: 0.65, clippingPlanes, ...OFFSET });
   }
 }
 

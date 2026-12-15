@@ -13,7 +13,16 @@ import { buildOuterWires, buildSketchFaces, curveEdges, hasProfiles, nameSweep, 
 /** Tolerancia para unir extremos de la trayectoria (mm). */
 const JOIN_TOL = 1e-6;
 
-export function runSweep(feature: SweepFeature, profile: EvaluatedSketch, path: EvaluatedSketch, input: NamedShape | null): NamedShape {
+export type SweepProfileInput =
+  | { kind: 'sketch'; sketch: EvaluatedSketch }
+  | { kind: 'face'; face: Face };
+
+export type SweepPathInput =
+  | { kind: 'sketch'; sketch: EvaluatedSketch }
+  | { kind: 'edges'; edges: Edge[] }
+  | { kind: 'wire'; wire: Wire };
+
+export function runSweep(feature: SweepFeature, profile: SweepProfileInput, path: SweepPathInput, input: NamedShape | null): NamedShape {
   if (feature.operation === 'cut' && !input) {
     throw new FeatureError('No hay un sólido previo para cortar');
   }
@@ -21,13 +30,33 @@ export function runSweep(feature: SweepFeature, profile: EvaluatedSketch, path: 
 }
 
 /** Cuerpo del barrido, antes de combinarlo con el sólido previo. */
-export function buildSweepTool(feature: SweepFeature, profile: EvaluatedSketch, path: EvaluatedSketch): NamedShape {
+export function buildSweepTool(feature: SweepFeature, profile: SweepProfileInput, path: SweepPathInput): NamedShape {
   const oc = getOC();
-  if (feature.profile === feature.path) throw new FeatureError('El perfil y la trayectoria tienen que ser sketches distintos');
-  if (!hasProfiles(profile)) throw new FeatureError('El sketch del perfil no tiene contornos cerrados');
-  const spine = buildPathWire(path);
-  const faces = buildSketchFaces(profile);
+  if (profile.kind === 'sketch' && path.kind === 'sketch' && feature.profile === feature.path) {
+    throw new FeatureError('El perfil y la trayectoria tienen que ser sketches distintos');
+  }
+  if (profile.kind === 'sketch' && !hasProfiles(profile.sketch)) {
+    throw new FeatureError('El sketch del perfil no tiene contornos cerrados');
+  }
+  const extent = feature.extent ?? 100;
+  if (!(extent > 0 && extent <= 100) || !Number.isFinite(extent)) {
+    throw new FeatureError(`El recorrido tiene que estar entre 1 y 100 % (es ${extent})`);
+  }
+
+  const faces = profile.kind === 'sketch' ? buildSketchFaces(profile.sketch) : [profile.face.clone() as Face];
+  const profileCenter = faces[0].center.toTuple() as Vec3;
+  const spine = buildSweepSpine(path, extent, profileCenter);
+  const sharpCorners = hasSharpCorners(spine);
   const sweep = (group: Face[]): NamedShape => {
+    // Con esquinas C0 (p. ej. trayectoria en L: arriba → derecha), BRepOffsetAPI_MakePipe deja el
+    // perfil sin girar y aplana el segundo tramo. MakePipeShell + RightCorner hace inglete limpio.
+    if (sharpCorners) {
+      const mitered = buildCornerSweep(group, spine, profile, feature.id);
+      if (mitered) {
+        group.forEach((f) => f.delete());
+        return mitered;
+      }
+    }
     const shape = group.length === 1 ? group[0] : makeCompound(group);
     let pipe: InstanceType<typeof oc.BRepOffsetAPI_MakePipe>;
     try {
@@ -46,8 +75,13 @@ export function buildSweepTool(feature: SweepFeature, profile: EvaluatedSketch, 
         result.delete();
         throw new FeatureError('El barrido se cruza consigo mismo: probá con un perfil más chico o curvas más abiertas');
       }
+      const history = historyOf(pipe);
       const nb = new NameBuilder(result);
-      nameSweep(nb, historyOf(pipe), profile, shape, feature.id);
+      if (profile.kind === 'sketch') {
+        nameSweep(nb, history, profile.sketch, shape, feature.id);
+      } else {
+        group[0].edges.forEach((e, i) => nb.generated(history, e.wrapped, `${feature.id}:side:${i}`));
+      }
       nb.addCap(pipe.FirstShape(), `${feature.id}:start`);
       nb.addCap(pipe.LastShape(), `${feature.id}:end`);
       return nb.finish(feature.id);
@@ -58,9 +92,368 @@ export function buildSweepTool(feature: SweepFeature, profile: EvaluatedSketch, 
     }
   };
   try {
-    return sweepRegions(faces, profile.overlapping, sweep, feature.id);
+    return sweepRegions(faces, profile.kind === 'sketch' && profile.sketch.overlapping, sweep, feature.id);
   } finally {
     spine.delete();
+  }
+}
+
+/** ¿El wire tiene alguna esquina con quiebre de tangente (> 2°), como una L o un marco rectangular? */
+function hasSharpCorners(spine: Wire): boolean {
+  const edges = spine.edges;
+  if (edges.length < 2) return false;
+  const tanAt = (e: Edge, t: number): Vec3 => {
+    const eps = 1e-3;
+    const t0 = Math.max(0, t - eps);
+    const t1 = Math.min(1, t + eps);
+    const a = e.pointAt(t0);
+    const b = e.pointAt(t1);
+    const d: Vec3 = [b.x - a.x, b.y - a.y, b.z - a.z];
+    a.delete();
+    b.delete();
+    const L = Math.hypot(...d) || 1;
+    return [d[0] / L, d[1] / L, d[2] / L];
+  };
+  const near = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4;
+  for (let i = 0; i < edges.length; i++) {
+    const e1 = edges[i];
+    const e2 = edges[(i + 1) % edges.length];
+    if (i === edges.length - 1 && !near(e1.endPoint.toTuple(), e2.startPoint.toTuple()) && !near(e1.endPoint.toTuple(), e2.endPoint.toTuple())) {
+      continue;
+    }
+    const [a1, b1] = [e1.startPoint.toTuple(), e1.endPoint.toTuple()];
+    const [a2, b2] = [e2.startPoint.toTuple(), e2.endPoint.toTuple()];
+    let t1: Vec3;
+    let t2: Vec3;
+    if (near(b1, a2)) [t1, t2] = [tanAt(e1, 1), tanAt(e2, 0)];
+    else if (near(b1, b2)) [t1, t2] = [tanAt(e1, 1), tanAt(e2, 1).map((v) => -v) as Vec3];
+    else if (near(a1, a2)) [t1, t2] = [tanAt(e1, 0).map((v) => -v) as Vec3, tanAt(e2, 0)];
+    else if (near(a1, b2)) [t1, t2] = [tanAt(e1, 0).map((v) => -v) as Vec3, tanAt(e2, 1).map((v) => -v) as Vec3];
+    else continue;
+    const dot = t1[0] * t2[0] + t1[1] * t2[1] + t1[2] * t2[2];
+    if (dot < 0.9994) return true; // > ~2°
+  }
+  return false;
+}
+
+/**
+ * Barrido con MakePipeShell + inglete (RightCorner) / esquina redondeada (RoundCorner) para
+ * trayectorias con quiebres C0 (L, U, marcos). Gira el perfil perpendicularmente en cada tramo.
+ */
+function buildCornerSweep(
+  group: Face[],
+  spine: Wire,
+  profile: SweepProfileInput,
+  featureId: string,
+): NamedShape | null {
+  const oc = getOC();
+  const transitions = [
+    oc.BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner,
+    oc.BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RoundCorner,
+  ];
+
+  const sweepWire = (wire: Wire, transition: typeof transitions[number]): { shape: AnyShape; history: History; first: OcShape; last: OcShape; dispose: () => void } | null => {
+    const pipe = new oc.BRepOffsetAPI_MakePipeShell(spine.wrapped);
+    const range = new oc.Message_ProgressRange();
+    try {
+      pipe.SetMode(false); // Corrected Frenet: mantiene la sección perpendicular a cada tramo
+      pipe.SetTransitionMode(transition);
+      pipe.Add(wire.wrapped, false, false);
+      if (!pipe.IsReady()) {
+        range.delete();
+        pipe.delete();
+        return null;
+      }
+      pipe.Build(range);
+      if (!pipe.IsDone() || !pipe.MakeSolid()) {
+        range.delete();
+        pipe.delete();
+        return null;
+      }
+      const shape = cast(pipe.Shape());
+      if (shape.solids.length === 0 || !isValidShape(shape)) {
+        shape.delete();
+        range.delete();
+        pipe.delete();
+        return null;
+      }
+      return {
+        shape,
+        history: historyOf(pipe),
+        first: pipe.FirstShape(),
+        last: pipe.LastShape(),
+        dispose: () => {
+          range.delete();
+          pipe.delete();
+        },
+      };
+    } catch {
+      range.delete();
+      pipe.delete();
+      return null;
+    }
+  };
+
+  for (const transition of transitions) {
+    const solids: AnyShape[] = [];
+    const built: { shape: AnyShape; history: History; first: OcShape; last: OcShape; face: Face; outer: Wire; dispose: () => void }[] = [];
+    let ok = true;
+    for (const face of group) {
+      const outer = face.clone().outerWire();
+      const holes = face.wires.filter((w) => !w.isSame(outer));
+      const main = sweepWire(outer, transition);
+      if (!main) {
+        outer.delete();
+        holes.forEach((h) => h.delete());
+        ok = false;
+        break;
+      }
+      let finalShape = main.shape;
+      for (const hw of holes) {
+        const holeSweep = sweepWire(hw, transition);
+        if (!holeSweep) {
+          hw.delete();
+          ok = false;
+          break;
+        }
+        const cutRange = new oc.Message_ProgressRange();
+        const cut = new oc.BRepAlgoAPI_Cut(finalShape.wrapped, holeSweep.shape.wrapped, cutRange);
+        cutRange.delete();
+        holeSweep.shape.delete();
+        holeSweep.dispose();
+        hw.delete();
+        if (!cut.IsDone() || cut.HasErrors()) {
+          cut.delete();
+          ok = false;
+          break;
+        }
+        const next = cast(cut.Shape());
+        cut.delete();
+        if (finalShape !== main.shape) finalShape.delete();
+        finalShape = next;
+      }
+      if (!ok) {
+        if (finalShape !== main.shape) finalShape.delete();
+        main.shape.delete();
+        main.dispose();
+        outer.delete();
+        break;
+      }
+      if (finalShape !== main.shape) {
+        main.shape.delete();
+        main.shape = finalShape;
+      }
+      solids.push(finalShape);
+      built.push({ ...main, face, outer });
+    }
+    if (!ok) {
+      for (const b of built) {
+        b.shape.delete();
+        b.dispose();
+        b.outer.delete();
+      }
+      continue;
+    }
+    try {
+      const result = solids.length === 1 ? solids[0] : makeCompound(solids);
+      const nb = new NameBuilder(result);
+      for (const b of built) {
+        if (profile.kind === 'sketch') {
+          nameSweep(nb, b.history, profile.sketch, b.face, featureId);
+        } else {
+          b.outer.edges.forEach((e, i) => nb.generated(b.history, e.wrapped, `${featureId}:side:${i}`));
+        }
+        nb.addCap(b.first, `${featureId}:start`);
+        nb.addCap(b.last, `${featureId}:end`);
+      }
+      if (solids.length > 1) solids.forEach((s) => s.delete());
+      return nb.finish(featureId);
+    } finally {
+      for (const b of built) {
+        b.dispose();
+        b.outer.delete();
+      }
+    }
+  }
+  return null;
+}
+
+interface ChainStep {
+  edge: Edge;
+  reversed: boolean;
+  length: number;
+}
+
+/** Ordena aristas conectadas en una cadena continua; si es abierta, empieza por el extremo más cercano a `preferNear`. */
+export function orderedEdgeChain(edges: Edge[], preferNear?: Vec3): ChainStep[] {
+  if (edges.length === 0) throw new FeatureError('Elegí al menos una arista para la trayectoria');
+  const near = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-5;
+  const left = edges.slice();
+  const first = left.shift()!;
+  const chain: ChainStep[] = [{ edge: first, reversed: false, length: first.length }];
+  let head = first.startPoint.toTuple();
+  let tail = first.endPoint.toTuple();
+  while (left.length) {
+    const i = left.findIndex((e) => {
+      const [a, b] = [e.startPoint.toTuple(), e.endPoint.toTuple()];
+      return near(a, tail) || near(b, tail) || near(a, head) || near(b, head);
+    });
+    if (i < 0) throw new FeatureError('Las aristas de la trayectoria no forman una sola cadena continua');
+    const e = left.splice(i, 1)[0];
+    const [a, b] = [e.startPoint.toTuple(), e.endPoint.toTuple()];
+    if (near(a, tail)) {
+      chain.push({ edge: e, reversed: false, length: e.length });
+      tail = b;
+    } else if (near(b, tail)) {
+      chain.push({ edge: e, reversed: true, length: e.length });
+      tail = a;
+    } else if (near(b, head)) {
+      chain.unshift({ edge: e, reversed: false, length: e.length });
+      head = a;
+    } else {
+      chain.unshift({ edge: e, reversed: true, length: e.length });
+      head = b;
+    }
+  }
+  const closed = near(head, tail);
+  if (!closed && preferNear && dist3(tail as Vec3, preferNear) < dist3(head as Vec3, preferNear)) {
+    chain.reverse();
+    for (const step of chain) step.reversed = !step.reversed;
+  }
+  return chain;
+}
+
+/** Recorta una arista desde su inicio (o desde el fin si `reversed`) hasta `dist` mm. */
+function trimEdgeToLength(edge: Edge, reversed: boolean, dist: number): Edge {
+  const frac = Math.max(1e-4, Math.min(1, dist / Math.max(edge.length, 1e-9)));
+  const t0 = reversed ? 1 : 0;
+  const t1 = reversed ? 1 - frac : frac;
+  const pt = (t: number) => {
+    const v = edge.pointAt(t);
+    const out = v.toTuple() as Vec3;
+    v.delete();
+    return out;
+  };
+  if (edge.geomType === 'LINE') return makeLine(pt(t0), pt(t1));
+  if (edge.geomType === 'CIRCLE') return makeThreePointArc(pt(t0), pt((t0 + t1) / 2), pt(t1));
+  const pts: Vec3[] = [];
+  const N = 16;
+  for (let k = 0; k <= N; k++) pts.push(pt(t0 + ((t1 - t0) * k) / N));
+  return makeBSplineApproximation(pts);
+}
+
+/** Construye el wire de trayectoria completo o recortado a `extent` % (1–100). */
+function buildSweepSpine(path: SweepPathInput, extent: number, preferNear?: Vec3): Wire {
+  if (path.kind === 'sketch' && extent >= 100 - 1e-6) return buildPathWire(path.sketch);
+  if (path.kind === 'wire' && extent >= 100 - 1e-6) return path.wire.clone() as Wire;
+  let ownedWire: Wire | null = null;
+  try {
+    const rawEdges = path.kind === 'sketch'
+      ? (ownedWire = buildPathWire(path.sketch)).edges
+      : path.kind === 'wire'
+        ? path.wire.edges
+        : path.edges;
+    const chain = orderedEdgeChain(rawEdges, preferNear);
+    if (extent >= 100 - 1e-6) return assembleWire(chain.map((c) => c.edge));
+    const total = chain.reduce((s, c) => s + c.length, 0);
+    const target = total * (extent / 100);
+    const kept: Edge[] = [];
+    const created: Edge[] = [];
+    let acc = 0;
+    try {
+      for (const step of chain) {
+        if (acc + step.length < target - 1e-6) {
+          kept.push(step.edge);
+          acc += step.length;
+        } else {
+          const rem = Math.max(1e-3, target - acc);
+          if (rem >= step.length - 1e-6) {
+            kept.push(step.edge);
+          } else {
+            const sub = trimEdgeToLength(step.edge, step.reversed, rem);
+            created.push(sub);
+            kept.push(sub);
+          }
+          break;
+        }
+      }
+      return assembleWire(kept);
+    } finally {
+      created.forEach((e) => e.delete());
+    }
+  } finally {
+    ownedWire?.delete();
+  }
+}
+
+/** Punto y tangente en el extremo actual del barrido, para el manipulador 3D de recorrido. */
+export function sweepHandleInfo(
+  feature: SweepFeature,
+  input: NamedShape | null,
+  sketches: Map<FeatureId, EvaluatedSketch>,
+): { tip: Vec3; dir: Vec3; totalLength: number; extent: number } | null {
+  let ownedWire: Wire | null = null;
+  try {
+    let rawEdges: Edge[];
+    if (feature.pathEdges?.length) {
+      if (!input) return null;
+      const table = ShapeTable.edges(input.shape);
+      rawEdges = [...new Set(feature.pathEdges.map((r) => resolveEdge(input, r)))].map((k) => table.items[k]);
+    } else {
+      const sk = sketches.get(feature.path);
+      if (!sk) return null;
+      ownedWire = buildPathWire(sk);
+      rawEdges = ownedWire.edges;
+    }
+    let preferNear: Vec3 | undefined;
+    if (feature.profileFace && input) {
+      preferNear = input.shape.faces[resolveFace(input, feature.profileFace)].center.toTuple() as Vec3;
+    } else if (feature.profile) {
+      const psk = sketches.get(feature.profile);
+      if (psk && psk.regions.length > 0) {
+        const faces = buildSketchFaces(psk);
+        preferNear = faces[0]?.center.toTuple() as Vec3;
+        faces.forEach((f) => f.delete());
+      }
+    }
+    const chain = orderedEdgeChain(rawEdges, preferNear);
+    const totalLength = chain.reduce((s, c) => s + c.length, 0);
+    if (!(totalLength > 1e-6)) return null;
+    const extent = Math.max(1, Math.min(100, feature.extent ?? 100));
+    const target = totalLength * (extent / 100);
+    let acc = 0;
+    let active = chain[chain.length - 1];
+    let localDist = active.length;
+    for (const step of chain) {
+      if (acc + step.length >= target - 1e-6) {
+        active = step;
+        localDist = Math.max(0, Math.min(step.length, target - acc));
+        break;
+      }
+      acc += step.length;
+    }
+    const frac = Math.max(0, Math.min(1, localDist / Math.max(active.length, 1e-9)));
+    const t = active.reversed ? 1 - frac : frac;
+    const eps = 1e-3;
+    const tA = Math.max(0, Math.min(1, active.reversed ? t + eps : t - eps));
+    const tB = Math.max(0, Math.min(1, active.reversed ? t - eps : t + eps));
+    const pt = (u: number) => {
+      const v = active.edge.pointAt(u);
+      const out = v.toTuple() as Vec3;
+      v.delete();
+      return out;
+    };
+    const tip = pt(t);
+    const pA = pt(tA);
+    const pB = pt(tB);
+    const d: Vec3 = [pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]];
+    const L = Math.hypot(...d);
+    if (L < 1e-9) return null;
+    return { tip, dir: [d[0] / L, d[1] / L, d[2] / L], totalLength, extent };
+  } catch {
+    return null;
+  } finally {
+    ownedWire?.delete();
   }
 }
 

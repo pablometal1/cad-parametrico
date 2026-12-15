@@ -5,7 +5,7 @@ import { add, dot, normalize, scale, sub, toWorld, type Vec3 } from '../document
 import type { Feature, FeatureId } from '../document/types';
 import { revolveAxis } from './features/revolve';
 import { patchFrame, type Curve3dGeometry } from './features/surface';
-import { loftTensionHandles } from './features/sweep';
+import { loftTensionHandles, sweepHandleInfo } from './features/sweep';
 import type { EvaluatedSketch } from './features/sketch';
 import { edgeAdjacency, resolveEdge, resolveFace, type NamedShape } from './naming';
 import type { Manipulator } from './protocol';
@@ -84,15 +84,49 @@ export function manipulatorFor(feature: Feature, ctx: Ctx): Manipulator | Manipu
           origin: c.toTuple(), dir: scale(n, -1), factor: 1, value: feature.thickness, min: 0.01,
         };
       }
+      case 'sweep': {
+        const info = sweepHandleInfo(feature, ctx.input, ctx.sketches);
+        if (!info) return null;
+        const factor = info.totalLength / 100;
+        const origin = sub(info.tip, scale(info.dir, info.extent * factor));
+        return {
+          kind: 'linear', featureId: feature.id, param: 'extent', label: 'Recorrido', unit: '%',
+          origin, dir: info.dir, factor, value: info.extent, min: 1, max: 100,
+        };
+      }
       case 'pushpull': {
-        // Asa sobre la cara (en el sólido antes de empujar/tirar), a lo largo de su normal.
+        // Asa sobre la cara (plana o cilíndrica, en el sólido antes de empujar/tirar), a lo largo de su normal.
         const input = ctx.input;
         if (!input || feature.faces.length === 0) return null;
         const face = input.shape.faces[resolveFace(input, feature.faces[0])];
-        const c = face.center;
+        const c = face.geomType === 'PLANE' ? face.center : face.pointOnSurface(0.5, 0.5);
         return {
           kind: 'linear', featureId: feature.id, param: 'distance', label: 'Distancia',
           origin: c.toTuple(), dir: unit(face.normalAt(c).toTuple()), factor: 1, value: feature.distance, min: -1e6,
+        };
+      }
+      case 'offsetface': {
+        // Asa desde el borde de la primera cara hacia su centro, sobre el plano de la cara.
+        const input = ctx.input;
+        if (!input || feature.faces.length === 0) return null;
+        const face = input.shape.faces[resolveFace(input, feature.faces[0])];
+        const edge = face.edges[0];
+        if (!edge) return null;
+        const m = edge.pointAt(0.5);
+        const orig = m.toTuple();
+        m.delete();
+        const c = face.center.toTuple();
+        const n = unit(face.normalAt(face.center).toTuple());
+        const toCenter = sub(c, orig);
+        const dotN = toCenter[0] * n[0] + toCenter[1] * n[1] + toCenter[2] * n[2];
+        const inPlane: [number, number, number] = [
+          toCenter[0] - n[0] * dotN,
+          toCenter[1] - n[1] * dotN,
+          toCenter[2] - n[2] * dotN,
+        ];
+        return {
+          kind: 'linear', featureId: feature.id, param: 'distance', label: 'Desfase',
+          origin: orig, dir: unit(inPlane), factor: 1, value: feature.distance, min: 0.01,
         };
       }
       case 'plane': {
@@ -201,7 +235,9 @@ export function manipulatorFor(feature: Feature, ctx: Ctx): Manipulator | Manipu
       case 'sketch':
       case 'pattern':
       case 'mirror':
-      case 'sweep':
+      case 'helix':
+      case 'lipgroove':
+      case 'emboss':
         return null;
     }
   } catch {

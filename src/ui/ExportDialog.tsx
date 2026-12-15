@@ -1,5 +1,5 @@
 // Exportar el modelo a STL, 3MF o STEP, con calidad de malla.
-import { Icon } from './icons';
+import { Icon, tip } from './icons';
 import { createSignal, For, Show } from 'solid-js';
 import type { KernelClient } from '../kernel/client';
 import type { ExportFormat, ExportQuality } from '../kernel/protocol';
@@ -59,14 +59,25 @@ export function ExportDialog(props: { kernel: KernelClient; fileName: string; on
           )}
         </For>
         <Show when={format() !== 'step'}>
-          <label class="field">
+          <div class="field">
             <span class="field-label">Calidad</span>
-            <span class="field-input">
-              <select value={quality()} onChange={(e) => setQuality(e.currentTarget.value as ExportQuality)}>
-                <For each={QUALITIES}>{(q) => <option value={q.id}>{q.label}</option>}</For>
-              </select>
-            </span>
-          </label>
+            <div class="field-input icon-toggle" role="radiogroup" aria-label="Calidad">
+              <For each={QUALITIES}>
+                {(q) => (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={quality() === q.id}
+                    classList={{ active: quality() === q.id }}
+                    onClick={() => setQuality(q.id)}
+                    {...tip(q.label)}
+                  >
+                    <span>{q.id === 'low' ? 'Baja' : q.id === 'medium' ? 'Media' : 'Alta'}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
           <p class="hint">Desvío máximo de la malla respecto de la superficie real. Alta = curvas más suaves y archivo más grande.</p>
         </Show>
         <Show when={error()}><div class="editor-error">{error()}</div></Show>

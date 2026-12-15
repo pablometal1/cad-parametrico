@@ -42,6 +42,9 @@ const SLOT_TEXT: Record<PickSlot, string> = {
   bodies: 'Elegí una cara de cada cuerpo (ninguna: todos)',
   loftEdges: 'Elegí las aristas de las secciones a agregar (Shift + clic; cada grupo conectado es una sección)',
   loftFaces: 'Elegí las caras a agregar como secciones (Shift + clic para varias)',
+  sweepProfileFace: 'Elegí la cara plana que hace de perfil del barrido',
+  sweepPathEdges: 'Elegí las aristas conectadas que forman la trayectoria (Shift + clic para varias)',
+  patternPathEdges: 'Elegí las aristas conectadas a lo largo de las cuales repetir (Shift + clic para varias)',
 };
 
 function pickText(kind: keyof typeof PICK_TEXT, type: string | undefined, slot?: PickSlot) {
@@ -117,8 +120,9 @@ export function App() {
     const sel = viewSel();
     if (id === 'extrude') store.setNotice(store.addExtrude());
     else if (id === 'revolve') store.setNotice(store.addRevolve());
-    else if (id === 'sweep') store.setNotice(store.addSweep());
+    else if (id === 'sweep') void store.addSweep(sel.faces, sel.edges).then((msg) => store.setNotice(msg));
     else if (id === 'loft') void store.addLoft(sel.faces, sel.edges).then((msg) => store.setNotice(msg));
+    else if (id === 'helix') store.addHelix();
     else if (id === 'thread') void store.addThread(sel.faces);
     else if (id === 'hole') {
       const msg = store.addHole();
@@ -127,9 +131,12 @@ export function App() {
         void startDrawing('point').then(() => store.setNotice('Marcá los centros de los agujeros y apretá Enter; después tocá Agujero (Shift+H)'));
       } else store.setNotice(msg);
     }
-    else if (id === 'pattern' || id === 'mirror') store.setNotice(store.addCopy(id));
+    else if (id === 'pattern' || id === 'mirror') void store.addCopy(id, sel.edges).then((msg) => store.setNotice(msg));
     else if (id === 'fillet' || id === 'chamfer') store.addEdgeFeature(id, sel.edges);
     else if (id === 'pushpull') void store.addPushPull(sel.faces);
+    else if (id === 'offsetface') void store.addOffsetFace(sel.faces);
+    else if (id === 'lipgroove') void store.addLipGroove(sel.faces);
+    else if (id === 'emboss') void store.addEmboss(sel.faces);
     else if (id === 'draft') void store.addDraft(sel.faces);
     else if (id === 'combine') void store.addCombine(sel.faces);
     else if (id === 'split') void store.addSplit(sel.faces);
@@ -681,7 +688,7 @@ export function App() {
               </div>
               <div class="tool-dialog-body">
                 <FeatureEditor store={store} />
-                <Show when={['extrude', 'revolve', 'fillet', 'chamfer', 'shell', 'plane', 'hole', 'pushpull', 'dome', 'move', 'patch', 'loft'].includes(f().type)}>
+                <Show when={['extrude', 'revolve', 'sweep', 'fillet', 'chamfer', 'shell', 'plane', 'hole', 'pushpull', 'offsetface', 'dome', 'move', 'patch', 'loft'].includes(f().type)}>
                   <p class="hint">Arrastrá el asa naranja en el modelo o hacé clic en su valor para escribirlo.</p>
                 </Show>
               </div>
@@ -731,10 +738,20 @@ export function App() {
                 </label>
               </Show>
               <Show when={a().plane.kind === 'base' && !draw.currentSketch()}>
-                <select title="Plano de dibujo" value={(a().plane as { plane: BasePlane }).plane}
-                  onChange={(e) => void startDrawing(draw.tool(), e.currentTarget.value as BasePlane)}>
-                  <For each={PLANE_MENU}>{(p) => <option value={p.plane}>{p.plane}</option>}</For>
-                </select>
+                <div class="draw-planes" role="radiogroup" aria-label="Plano de dibujo">
+                  <For each={PLANE_MENU}>
+                    {(p) => (
+                      <button
+                        type="button"
+                        classList={{ active: (a().plane as { plane: BasePlane }).plane === p.plane }}
+                        onClick={() => void startDrawing(draw.tool(), p.plane)}
+                        {...tip(p.label)}
+                      >
+                        {p.plane}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </Show>
               <button class="tb" classList={{ active: draw.gridSnap() }} onClick={() => draw.setGridSnap(!draw.gridSnap())}
                 {...tip('Ajustar a la grilla', 'G', 'Alt al hacer clic: posición libre')}><Icon name="grid" /></button>

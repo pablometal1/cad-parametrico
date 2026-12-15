@@ -11,7 +11,7 @@ import * as ops from '../document/ops';
 import { handlesAfter, type BezierSegment } from '../document/curve3d';
 import { parseDocument } from '../document/serialize';
 import type {
-  BasePlane, LengthUnit, CadDocument, Curve3dFeature, ChamferFeature, Feature, FeatureId, FilletFeature, ShellFeature, SketchData, SketchFeature, PlaneFeature, PlaneReference, ThreadFeature, LoftFeature, LoftSection } from '../document/types';
+  BasePlane, LengthUnit, CadDocument, Curve3dFeature, ChamferFeature, EdgeRef, FaceRef, Feature, FeatureId, FilletFeature, PatternFeature, ShellFeature, SketchData, SketchFeature, PlaneFeature, PlaneReference, ThreadFeature, SweepFeature, LoftFeature, LoftSection } from '../document/types';
 import type { KernelClient } from '../kernel/client';
 import type { FeatureResult, MeshPayload, RecomputeResult } from '../kernel/protocol';
 import { INTERNAL_ERROR } from '../kernel/protocol';
@@ -57,7 +57,7 @@ export interface ToolDialog {
 }
 
 /** Campos de caras de las features de modelado directo y de cuerpos. */
-export type PickSlot = 'faces' | 'neutral' | 'target' | 'tools' | 'body' | 'plane' | 'bodies' | 'face' | 'loftEdges' | 'loftFaces';
+export type PickSlot = 'faces' | 'neutral' | 'target' | 'tools' | 'body' | 'plane' | 'bodies' | 'face' | 'loftEdges' | 'loftFaces' | 'sweepProfileFace' | 'sweepPathEdges' | 'patternPathEdges';
 
 /** Modo "elegir referencias": el historial se retrocede hasta la feature para elegir sobre su entrada. */
 export interface Picking {
@@ -550,17 +550,92 @@ export function createCadStore(kernel: KernelClient, callbacks: StoreCallbacks) 
       return null;
     },
 
-    /** Barrido: el último sketch sin usar con contorno cerrado recorre el último con una cadena abierta. */
-    addSweep(): string | null {
+    /**
+     * Barrido (incluye modo «Sígueme»):
+     * - 1 cara plana + aristas del modelo: barre la cara siguiendo las aristas elegidas.
+     * - Aristas del modelo + sketch cerrado: barre el sketch siguiendo las aristas elegidas.
+     * - 1 cara plana + sketch de trayectoria: barre la cara por el sketch.
+     * - Sin selección en el modelo: último sketch cerrado + último sketch de trayectoria.
+     */
+    async addSweep(faces: number[] = [], edges: number[] = []): Promise<string | null> {
       const c = sketchCandidates();
-      const path = [...c].reverse().find((x) => x.regions === 0 && x.open > 0)
+      const sketchProfile = [...c].reverse().find((x) => x.regions > 0);
+      const sketchPath = [...c].reverse().find((x) => x.regions === 0 && x.open > 0)
         ?? [...c].reverse().find((x) => x.regions === 1 && x.sketch.entities.filter((e) => e.type !== 'point').length === 1);
-      const profile = [...c].reverse().find((x) => x.regions > 0 && x.sketch.id !== path?.sketch.id);
-      if (!profile || !path) {
-        return 'Para un barrido hacen falta dos sketches sin usar: uno con el perfil cerrado y otro con la trayectoria (líneas y arcos unidos)';
+
+      if (faces.length > 1) return 'Para usar una cara como perfil del barrido, elegí una sola cara plana';
+
+      let profileFace: FaceRef | undefined;
+      if (faces.length === 1) {
+        const refs = await withRefs(() => kernel.faceRefs(faces));
+        if (!refs) return null;
+        if (refs[0].type !== 'PLANE') return 'La cara perfil del barrido tiene que ser plana';
+        profileFace = refs[0];
       }
-      addWithDialog(ops.makeSweep(doc(), profile.sketch.id, path.sketch.id));
+
+      let pathEdges: EdgeRef[] | undefined;
+      if (edges.length > 0) {
+        const refs = await withRefs(() => kernel.edgeRefs(edges));
+        if (!refs) return null;
+        pathEdges = refs;
+      }
+
+      // Modo «Sígueme»: cara + aristas, o sketch + aristas, o cara + sketch
+      if (profileFace || pathEdges) {
+        const profileId = profileFace ? '' : sketchProfile?.sketch.id;
+        const pathId = pathEdges ? '' : sketchPath?.sketch.id;
+        if (!profileFace && !profileId) {
+          return 'Elegí una cara plana como perfil (junto con las aristas con Shift+clic) o creá un sketch cerrado';
+        }
+        if (!pathEdges && !pathId) {
+          return 'Elegí una o más aristas conectadas del modelo como trayectoria (con Shift+clic) o creá un sketch de trayectoria';
+        }
+        addWithDialog(ops.makeSweep(doc(), profileId ?? '', pathId ?? '', {
+          ...(profileFace ? { profileFace } : {}),
+          ...(pathEdges ? { pathEdges } : {}),
+          extent: 100,
+        }));
+        return null;
+      }
+
+      // Modo clásico: 2 sketches (o sketch + hélice 3D)
+      const activeHelices = doc().features.slice(0, ops.activeCount(doc())).filter((f) => f.type === 'helix' && !f.suppressed);
+      const lastHelix = activeHelices[activeHelices.length - 1];
+      const profile = [...c].reverse().find((x) => x.regions > 0 && x.sketch.id !== sketchPath?.sketch.id);
+      if (profile && !sketchPath && lastHelix) {
+        addWithDialog(ops.makeSweep(doc(), profile.sketch.id, lastHelix.id));
+        return null;
+      }
+      if (!profile || !sketchPath) {
+        return 'Para un barrido elegí una cara y aristas del modelo (Shift+clic), o creá dos sketches (o sketch + Hélice 3D)';
+      }
+      addWithDialog(ops.makeSweep(doc(), profile.sketch.id, sketchPath.sketch.id));
       return null;
+    },
+
+    /** Crea una hélice / espiral 3D paramétrica. */
+    addHelix() {
+      addWithDialog(ops.makeHelix(doc()));
+    },
+
+    /** Labio o ranura de encastre sobre la cara plana anular del borde de una caja vaciada. */
+    async addLipGroove(faces: number[]) {
+      if (faces.length !== 1) return setNotice('Seleccioná la cara plana del borde de la caja vaciada y volvé a tocar Labio/ranura');
+      const refs = await withRefs(() => kernel.faceRefs(faces));
+      if (!refs) return;
+      if (refs[0].type !== 'PLANE') return setNotice('Labio/ranura requiere la cara plana del borde de la caja');
+      addWithDialog(ops.makeLipGroove(doc(), refs[0]));
+    },
+
+    /** Relieve o grabado de un sketch (texto/figuras) envuelto sobre una cara cilíndrica. */
+    async addEmboss(faces: number[]) {
+      if (faces.length !== 1) return setNotice('Seleccioná una cara cilíndrica del modelo (y tené un sketch con texto o figuras) y tocá Relieve curvo');
+      const refs = await withRefs(() => kernel.faceRefs(faces));
+      if (!refs) return;
+      if (refs[0].type !== 'CYLINDRE') return setNotice('La cara seleccionada tiene que ser cilíndrica');
+      const sketch = sketchForProfile();
+      if (!sketch) return setNotice('Primero creá un sketch con texto o un perfil cerrado para envolver sobre el cilindro');
+      addWithDialog(ops.makeEmboss(doc(), sketch.id, refs[0]));
     },
 
     /**
@@ -707,12 +782,28 @@ export function createCadStore(kernel: KernelClient, callbacks: StoreCallbacks) 
      * Patrón o simetría de la extrusión/revolución seleccionada en el historial (o de la última).
      * Devuelve un mensaje si no hay ninguna.
      */
-    addCopy(kind: 'pattern' | 'mirror'): string | null {
+    async addCopy(kind: 'pattern' | 'mirror', edges: number[] = []): Promise<string | null> {
       const sel = selectedFeature();
       const active = doc().features.slice(0, ops.activeCount(doc()));
       const source = ops.isCopyable(sel ?? undefined) ? sel : [...active].reverse().find((f) => ops.isCopyable(f));
+      if (kind === 'mirror') {
+        // Si no hay una extrusión/revolución seleccionada explícitamente y hay sólido, reflejar cuerpo completo o última feature.
+        if (!source) {
+          if (active.length === 0) return 'No hay un sólido para reflejar';
+          addWithDialog(ops.makeMirror(doc(), '', 'YZ', { wholeBody: true }));
+          return null;
+        }
+        addWithDialog(ops.makeMirror(doc(), source.id, 'YZ', { wholeBody: !ops.isCopyable(sel ?? undefined) }));
+        return null;
+      }
       if (!source) return 'Primero creá una extrusión o revolución (o elegila en el historial) para repetirla';
-      addWithDialog(kind === 'pattern' ? ops.makePattern(doc(), source.id) : ops.makeMirror(doc(), source.id));
+      if (edges.length > 0) {
+        const refs = await withRefs(() => kernel.edgeRefs(edges));
+        if (!refs) return null;
+        addWithDialog(ops.makePattern(doc(), source.id, { kind: 'path', pathEdges: refs }));
+        return null;
+      }
+      addWithDialog(ops.makePattern(doc(), source.id));
       return null;
     },
 
@@ -727,13 +818,22 @@ export function createCadStore(kernel: KernelClient, callbacks: StoreCallbacks) 
       addWithDialog(isFillet ? ops.makeFillet(doc(), refs, size) : ops.makeChamfer(doc(), refs, size));
     },
 
-    /** Empujar/tirar las caras planas elegidas. */
+    /** Empujar/tirar las caras planas o cilíndricas elegidas. */
     async addPushPull(faces: number[]) {
-      if (faces.length === 0) return setNotice('Seleccioná las caras planas a empujar o tirar y volvé a tocar Empujar/tirar');
+      if (faces.length === 0) return setNotice('Seleccioná las caras planas o cilíndricas a empujar o tirar y volvé a tocar Empujar/tirar');
       const refs = await withRefs(() => kernel.faceRefs(faces));
       if (!refs) return;
-      if (refs.some((r) => r.type !== 'PLANE')) return setNotice('Empujar/tirar solo funciona con caras planas');
+      if (refs.some((r) => r.type !== 'PLANE' && r.type !== 'CYLINDRE')) return setNotice('Empujar/tirar funciona con caras planas o cilíndricas');
       addWithDialog(ops.makePushPull(doc(), refs));
+    },
+
+    /** Desfase de cara (inset): divide las caras planas elegidas en marco + interior. */
+    async addOffsetFace(faces: number[]) {
+      if (faces.length === 0) return setNotice('Seleccioná las caras planas a desfasar y volvé a tocar Desfase de cara');
+      const refs = await withRefs(() => kernel.faceRefs(faces));
+      if (!refs) return;
+      if (refs.some((r) => r.type !== 'PLANE')) return setNotice('El desfase de cara solo funciona con caras planas');
+      addWithDialog(ops.makeOffsetFace(doc(), refs));
     },
 
     /** Desmoldeo: las caras a inclinar y, al final, la cara neutra (plana). */
@@ -812,7 +912,7 @@ export function createCadStore(kernel: KernelClient, callbacks: StoreCallbacks) 
       const f = d.features[i];
       if (!f) return;
       const multi = slot === 'faces' || slot === 'tools' || slot === 'bodies' || slot === 'loftFaces';
-      const kind = slot === 'loftEdges' ? 'edges' : slot ? (multi ? 'faces' : 'face') : f.type === 'fillet' || f.type === 'chamfer' || f.type === 'patch' || edgeAxis ? 'edges' : f.type === 'shell' ? 'faces' : 'face';
+      const kind = slot === 'loftEdges' || slot === 'sweepPathEdges' || slot === 'patternPathEdges' ? 'edges' : slot ? (multi ? 'faces' : 'face') : f.type === 'fillet' || f.type === 'chamfer' || f.type === 'patch' || edgeAxis ? 'edges' : f.type === 'shell' ? 'faces' : 'face';
       // Para un sketch o un plano: el modelo hasta antes de la feature (la cara tiene que existir antes).
       setPicking({ featureId, kind, slot, before: d });
       apply((x) => ops.setRollback(x, i), { history: false });
@@ -824,6 +924,36 @@ export function createCadStore(kernel: KernelClient, callbacks: StoreCallbacks) 
       if (!p) return;
       const restore = (d: CadDocument) => ops.setRollback(d, p.before.rollback);
       const opts: CommitOptions = { base: p.before };
+      if (p.slot === 'patternPathEdges') {
+        if (!sel.edges.length) return setNotice('Seleccioná una o más aristas conectadas (Shift + clic para varias)');
+        const refs = await withRefs(() => kernel.edgeRefs(sel.edges));
+        if (!refs) return;
+        apply((d) => restore(ops.updateFeature<PatternFeature>(d, p.featureId, { kind: 'path', pathEdges: refs })), opts);
+        batch(() => {
+          setPicking(null);
+          setNotice(null);
+        });
+        return;
+      }
+      if (p.slot === 'sweepProfileFace' || p.slot === 'sweepPathEdges') {
+        if (p.slot === 'sweepProfileFace') {
+          if (sel.faces.length !== 1) return setNotice('Seleccioná una sola cara plana como perfil');
+          const refs = await withRefs(() => kernel.faceRefs(sel.faces));
+          if (!refs) return;
+          if (refs[0].type !== 'PLANE') return setNotice('La cara perfil tiene que ser plana');
+          apply((d) => restore(ops.updateFeature<SweepFeature>(d, p.featureId, { profileFace: refs[0], profile: '' })), opts);
+        } else {
+          if (!sel.edges.length) return setNotice('Seleccioná una o más aristas conectadas (Shift + clic para varias)');
+          const refs = await withRefs(() => kernel.edgeRefs(sel.edges));
+          if (!refs) return;
+          apply((d) => restore(ops.updateFeature<SweepFeature>(d, p.featureId, { pathEdges: refs, path: '' })), opts);
+        }
+        batch(() => {
+          setPicking(null);
+          setNotice(null);
+        });
+        return;
+      }
       if (p.slot === 'loftEdges' || p.slot === 'loftFaces') {
         // Solevación: agrega secciones del modelo (sin límite). Cada grupo de aristas conectadas es una.
         const loft = ops.findFeature(p.before, p.featureId);

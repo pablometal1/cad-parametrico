@@ -137,6 +137,7 @@ export class ManipulatorWidget {
       const t = (b * rd.dot(w) - d.dot(w)) / denom;
       value = (t - (m.offset ?? 0)) / m.factor;
       value = Math.max(m.min, roundTo(value, fine ? 0.01 : 0.1));
+      if (m.max !== undefined) value = Math.min(m.max, value);
     } else {
       const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(v3(m.axis).normalize(), v3(m.center));
       const hit = ray.ray.intersectPlane(plane, new THREE.Vector3());
@@ -252,7 +253,11 @@ export class ManipulatorWidget {
       const v = Number(input.value.trim().replace(',', '.'));
       const okSign = m.kind === 'linear' ? m.min < 0 || v > 0 : v >= (m.min ?? 1);
       if (apply && Number.isFinite(v) && okSign) {
-        this.value = m.kind === 'angular' ? Math.min(360, v) : Math.max(m.min, v);
+        this.value = m.kind === 'angular'
+          ? Math.min(360, v)
+          : m.max !== undefined
+            ? Math.min(m.max, Math.max(m.min, v))
+            : Math.max(m.min, v);
         this.handlers?.onCommit(this.value);
       }
       this.rebuild();

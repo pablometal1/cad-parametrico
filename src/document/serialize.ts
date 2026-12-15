@@ -93,26 +93,64 @@ function validateFeature(raw: unknown, path: string): Feature {
     case 'pattern':
       return {
         ...base, type: 'pattern', source: str(o.source, `${path}.source`),
-        kind: oneOf(o.kind, ['linear', 'circular'] as const, `${path}.kind`),
+        kind: oneOf(o.kind, ['linear', 'circular', 'path'] as const, `${path}.kind`),
         axis: oneOf(o.axis, ['X', 'Y', 'Z'] as const, `${path}.axis`),
         count: num(o.count, `${path}.count`),
         spacing: num(o.spacing, `${path}.spacing`),
         angle: num(o.angle, `${path}.angle`),
+        ...(o.pathEdges !== undefined ? { pathEdges: list(o.pathEdges, `${path}.pathEdges`, edgeRef) } : {}),
       };
     case 'mirror':
       return {
-        ...base, type: 'mirror', source: str(o.source, `${path}.source`),
+        ...base, type: 'mirror',
+        source: o.wholeBody ? (typeof o.source === 'string' ? o.source : '') : str(o.source, `${path}.source`),
         plane: oneOf(o.plane, ['XY', 'XZ', 'YZ'] as const, `${path}.plane`),
+        ...(o.wholeBody !== undefined ? { wholeBody: bool(o.wholeBody, `${path}.wholeBody`) } : {}),
       };
     case 'shell':
       return { ...base, type: 'shell', faces: list(o.faces, `${path}.faces`, faceRef), thickness: num(o.thickness, `${path}.thickness`) };
     case 'sweep':
       return {
-        ...base, type: 'sweep', profile: str(o.profile, `${path}.profile`), path: str(o.path, `${path}.path`),
+        ...base, type: 'sweep',
+        profile: o.profileFace !== undefined ? (typeof o.profile === 'string' ? o.profile : '') : str(o.profile, `${path}.profile`),
+        ...(o.profileFace !== undefined ? { profileFace: faceRef(o.profileFace, `${path}.profileFace`) } : {}),
+        path: o.pathEdges !== undefined ? (typeof o.path === 'string' ? o.path : '') : str(o.path, `${path}.path`),
+        ...(o.pathEdges !== undefined ? { pathEdges: list(o.pathEdges, `${path}.pathEdges`, edgeRef) } : {}),
+        ...(o.extent !== undefined ? { extent: num(o.extent, `${path}.extent`) } : {}),
         operation: oneOf(o.operation, ['new', 'join', 'cut', 'intersect'] as const, `${path}.operation`),
       };
     case 'pushpull':
       return { ...base, type: 'pushpull', faces: list(o.faces, `${path}.faces`, faceRef), distance: num(o.distance, `${path}.distance`) };
+    case 'offsetface':
+      return { ...base, type: 'offsetface', faces: list(o.faces, `${path}.faces`, faceRef), distance: num(o.distance, `${path}.distance`) };
+    case 'helix':
+      return {
+        ...base, type: 'helix',
+        radius: num(o.radius, `${path}.radius`),
+        ...(o.radiusEnd !== undefined ? { radiusEnd: num(o.radiusEnd, `${path}.radiusEnd`) } : {}),
+        pitch: num(o.pitch, `${path}.pitch`),
+        turns: num(o.turns, `${path}.turns`),
+        axis: oneOf(o.axis, ['X', 'Y', 'Z'] as const, `${path}.axis`),
+        handedness: oneOf(o.handedness, ['right', 'left'] as const, `${path}.handedness`),
+      };
+    case 'lipgroove':
+      return {
+        ...base, type: 'lipgroove',
+        face: faceRef(o.face, `${path}.face`),
+        kind: oneOf(o.kind, ['lip', 'groove'] as const, `${path}.kind`),
+        height: num(o.height, `${path}.height`),
+        width: num(o.width, `${path}.width`),
+        clearance: num(o.clearance, `${path}.clearance`),
+      };
+    case 'emboss':
+      return {
+        ...base, type: 'emboss',
+        sketch: str(o.sketch, `${path}.sketch`),
+        face: faceRef(o.face, `${path}.face`),
+        depth: num(o.depth, `${path}.depth`),
+        angle: num(o.angle, `${path}.angle`),
+        offsetZ: num(o.offsetZ, `${path}.offsetZ`),
+      };
     case 'draft':
       return {
         ...base, type: 'draft', faces: list(o.faces, `${path}.faces`, faceRef), neutral: faceRef(o.neutral, `${path}.neutral`),

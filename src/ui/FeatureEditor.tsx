@@ -4,12 +4,12 @@ import { For, Match, Show, Switch } from 'solid-js';
 import type {
   BasePlane, BooleanOperation, ChamferFeature, ExtrudeDirection, ExtrudeFeature, FilletFeature, ProfileFeature,
   RevolveFeature, ShellFeature, SketchFeature, PatternFeature, MirrorFeature, GlobalAxis, SweepFeature, LoftFeature, FeatureId, PlaneFeature, HoleFeature, ThreadFeature, ImportFeature,
-  PushPullFeature, DraftFeature, CombineFeature, SplitFeature, MoveFeature, PatchFeature, DomeFeature, Curve3dFeature,
+  PushPullFeature, OffsetFaceFeature, DraftFeature, CombineFeature, SplitFeature, MoveFeature, PatchFeature, DomeFeature, Curve3dFeature, HelixFeature, LipGrooveFeature, EmbossFeature,
 } from '../document/types';
 import {
   coarsePitch, HOLE_PRESETS, holeCenters, PRESET_GROUPS, threadBore, type HolePresetGroup, matchThreadSize, THREAD_SIZES, threadFaceDiameter, threadNominal, type ThreadSize,
 } from '../document/holes';
-import { ExprField, NumberField, SelectField, TextField } from './fields';
+import { ExprField, IconToggleField, NumberField, SelectField, TextField, type IconToggleOption } from './fields';
 import type { CadStore } from './store';
 
 const PLANES = [
@@ -18,18 +18,18 @@ const PLANES = [
   { value: 'YZ', label: 'YZ (lateral)' },
 ] as const satisfies readonly { value: BasePlane; label: string }[];
 
-const DIRECTIONS = [
-  { value: 'normal', label: 'Normal' },
-  { value: 'reversed', label: 'Invertida' },
-  { value: 'symmetric', label: 'Simétrica' },
-] as const satisfies readonly { value: ExtrudeDirection; label: string }[];
+const DIRECTIONS: readonly IconToggleOption<ExtrudeDirection>[] = [
+  { value: 'normal', label: 'Normal', desc: 'Extruir hacia el frente del plano', icon: 'dirNormal' },
+  { value: 'reversed', label: 'Invertida', desc: 'Extruir hacia el lado opuesto', icon: 'dirReversed' },
+  { value: 'symmetric', label: 'Simétrica', desc: 'Extruir mitad hacia cada lado del plano', icon: 'dirSymmetric' },
+];
 
-const OPERATIONS = [
-  { value: 'new', label: 'Nuevo cuerpo' },
-  { value: 'join', label: 'Unir' },
-  { value: 'cut', label: 'Cortar' },
-  { value: 'intersect', label: 'Intersección' },
-] as const satisfies readonly { value: BooleanOperation; label: string }[];
+const OPERATIONS: readonly IconToggleOption<BooleanOperation>[] = [
+  { value: 'new', label: 'Nuevo cuerpo', desc: 'Crea un sólido independiente', icon: 'opNew' },
+  { value: 'join', label: 'Unir', desc: 'Suma material al sólido existente', icon: 'opJoin' },
+  { value: 'cut', label: 'Cortar', desc: 'Quita material del sólido existente', icon: 'opCut' },
+  { value: 'intersect', label: 'Intersección', desc: 'Conserva solo la zona común', icon: 'opIntersect' },
+];
 
 export function FeatureEditor(props: { store: CadStore }) {
   const { store } = props;
@@ -82,6 +82,18 @@ export function FeatureEditor(props: { store: CadStore }) {
               </Match>
               <Match when={feature().type === 'pushpull'}>
                 <PushPullPanel store={store} feature={feature() as PushPullFeature} />
+              </Match>
+              <Match when={feature().type === 'offsetface'}>
+                <OffsetFacePanel store={store} feature={feature() as OffsetFaceFeature} />
+              </Match>
+              <Match when={feature().type === 'helix'}>
+                <HelixPanel store={store} feature={feature() as HelixFeature} />
+              </Match>
+              <Match when={feature().type === 'lipgroove'}>
+                <LipGroovePanel store={store} feature={feature() as LipGrooveFeature} />
+              </Match>
+              <Match when={feature().type === 'emboss'}>
+                <EmbossPanel store={store} feature={feature() as EmbossFeature} />
               </Match>
               <Match when={feature().type === 'draft'}>
                 <DraftPanel store={store} feature={feature() as DraftFeature} />
@@ -163,7 +175,7 @@ function ExtrudePanel(props: { store: CadStore; feature: ExtrudeFeature }) {
     <>
       <h3>Extrusión</h3>
       <SketchSelect store={props.store} feature={f()} onChange={(sketch) => update({ sketch })} />
-      <SelectField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => {
+      <IconToggleField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => {
         // Cortar desde un sketch apoyado en una cara: hacia adentro del material (grabar, bolsillos).
         const sk = props.store.doc().features.find((x) => x.id === f().sketch);
         const onFace = sk?.type === 'sketch' && sk.plane.kind === 'face';
@@ -172,7 +184,7 @@ function ExtrudePanel(props: { store: CadStore; feature: ExtrudeFeature }) {
         else update({ operation });
       }} />
       <Num store={props.store} id={f().id} path="distance" label="Distancia" unit="mm" />
-      <SelectField label="Dirección" value={f().direction} options={DIRECTIONS} onChange={(direction) => update({ direction })} />
+      <IconToggleField label="Dirección" value={f().direction} options={DIRECTIONS} onChange={(direction) => update({ direction })} />
       <label class="field">
         <span class="field-label">Delgada</span>
         <span class="field-input">
@@ -215,7 +227,7 @@ function RevolvePanel(props: { store: CadStore; feature: RevolveFeature }) {
         update({ axis: kind === 'axis' ? { kind: 'sketchAxis', axis: id as 'u' | 'v' } : { kind: 'sketchLine', line: id } });
       }} />
       <Num store={props.store} id={f().id} path="angle" label="Ángulo" unit="°" />
-      <SelectField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => update({ operation })} />
+      <IconToggleField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => update({ operation })} />
       <p class="hint">Tip: dibujá una línea de construcción en el sketch para usarla como eje.</p>
     </>
   );
@@ -268,12 +280,6 @@ function ShellPanel(props: { store: CadStore; feature: ShellFeature }) {
   );
 }
 
-const HOLE_KINDS = [
-  { value: 'simple', label: 'Simple' },
-  { value: 'counterbore', label: 'Cajeado (cabeza cilíndrica)' },
-  { value: 'countersink', label: 'Avellanado (cabeza plana)' },
-] as const satisfies readonly { value: HoleFeature['kind']; label: string }[];
-
 function HolePanel(props: { store: CadStore; feature: HoleFeature }) {
   const f = () => props.feature;
   const update = (patch: Partial<HoleFeature>) => props.store.updateFeature<HoleFeature>(f().id, patch);
@@ -305,7 +311,16 @@ function HolePanel(props: { store: CadStore; feature: HoleFeature }) {
           </select>
         </span>
       </label>
-      <SelectField label="Tipo" value={f().kind} options={HOLE_KINDS} onChange={(kind) => update({ kind })} />
+      <IconToggleField
+        label="Tipo"
+        value={f().kind}
+        options={[
+          { value: 'simple', label: 'Simple', desc: 'Agujero cilíndrico recto', icon: 'holeSimple' },
+          { value: 'counterbore', label: 'Cajeado', desc: 'Con alojamiento cilíndrico para cabeza Allen', icon: 'holeCounterbore' },
+          { value: 'countersink', label: 'Avellanado', desc: 'Con alojamiento cónico para cabeza fresada', icon: 'holeCountersink' },
+        ]}
+        onChange={(kind) => update({ kind })}
+      />
       <label class="field">
         <span class="field-label">Rosca</span>
         <span class="field-input">
@@ -331,14 +346,26 @@ function HolePanel(props: { store: CadStore; feature: HoleFeature }) {
         <Num store={props.store} id={f().id} path="csDiameter" label="Ø avellanado" unit="mm" />
         <Num store={props.store} id={f().id} path="csAngle" label="Ángulo" unit="°" />
       </Show>
-      <SelectField label="Hasta" value={f().extent}
-        options={[{ value: 'through', label: 'Pasante (atraviesa todo)' }, { value: 'distance', label: 'Profundidad' }] as const}
-        onChange={(extent) => update({ extent })} />
+      <IconToggleField
+        label="Hasta"
+        value={f().extent}
+        options={[
+          { value: 'through', label: 'Pasante', desc: 'Atraviesa toda la pieza', icon: 'holeThrough' },
+          { value: 'distance', label: 'Profundidad', desc: 'Agujero ciego a una profundidad exacta', icon: 'holeDistance' },
+        ]}
+        onChange={(extent) => update({ extent })}
+      />
       <Show when={f().extent === 'distance'}>
         <Num store={props.store} id={f().id} path="depth" label="Profundidad" unit="mm" />
-        <SelectField label="Fondo" value={f().tip}
-          options={[{ value: 'flat', label: 'Plano' }, { value: 'drill', label: 'Punta de mecha (118°)' }] as const}
-          onChange={(tip) => update({ tip })} />
+        <IconToggleField
+          label="Fondo"
+          value={f().tip}
+          options={[
+            { value: 'flat', label: 'Plano', desc: 'Fondo recto plano', icon: 'tipFlat' },
+            { value: 'drill', label: 'Punta 118°', desc: 'Fondo cónico como mecha de taladro', icon: 'tipDrill' },
+          ]}
+          onChange={(tip) => update({ tip })}
+        />
       </Show>
       <label class="field">
         <span class="field-label">Dirección</span>
@@ -357,14 +384,6 @@ function HolePanel(props: { store: CadStore; feature: HoleFeature }) {
 
 const fmtMm = (v: number) => String(Math.round(v * 1000) / 1000);
 
-const IMPORT_OPS = [
-  { value: 'reference', label: 'Solo referencia (no se exporta)' },
-  { value: 'new', label: 'Cuerpo nuevo' },
-  { value: 'join', label: 'Unir' },
-  { value: 'cut', label: 'Cortar (encastre)' },
-  { value: 'intersect', label: 'Intersección' },
-] as const satisfies readonly { value: ImportFeature['operation']; label: string }[];
-
 function ImportPanel(props: { store: CadStore; feature: ImportFeature }) {
   const f = () => props.feature;
   const update = (patch: Partial<ImportFeature>) => props.store.updateFeature<ImportFeature>(f().id, patch);
@@ -378,7 +397,18 @@ function ImportPanel(props: { store: CadStore; feature: ImportFeature }) {
     <>
       <h3>Importado</h3>
       <p class="hint">{f().fileName} · {f().format.toUpperCase()} · {sizeKb()} KB (va dentro del documento)</p>
-      <SelectField label="Operación" value={f().operation} options={IMPORT_OPS} onChange={(operation) => update({ operation })} />
+      <IconToggleField
+        label="Operación"
+        value={f().operation}
+        options={[
+          { value: 'new', label: 'Nuevo cuerpo', desc: 'Importa como sólido separado', icon: 'opNew' },
+          { value: 'join', label: 'Unir', desc: 'Suma al sólido existente', icon: 'opJoin' },
+          { value: 'cut', label: 'Cortar', desc: 'Resta su forma del sólido', icon: 'opCut' },
+          { value: 'intersect', label: 'Intersección', desc: 'Conserva solo la zona común', icon: 'opIntersect' },
+          { value: 'reference', label: 'Referencia', desc: 'Solo guía visual (no se exporta)', icon: 'eye' },
+        ]}
+        onChange={(operation) => update({ operation })}
+      />
       <NumberField label="X" unit={props.store.doc().units} value={f().position[0]} onCommit={(v) => setAt('position', 0, v)} />
       <NumberField label="Y" unit={props.store.doc().units} value={f().position[1]} onCommit={(v) => setAt('position', 1, v)} />
       <NumberField label="Z" unit={props.store.doc().units} value={f().position[2]} onCommit={(v) => setAt('position', 2, v)} />
@@ -532,15 +562,39 @@ function sketchOptions(store: CadStore, before: FeatureId, current?: FeatureId) 
 function SweepPanel(props: { store: CadStore; feature: SweepFeature }) {
   const f = () => props.feature;
   const update = (patch: Partial<SweepFeature>) => props.store.updateFeature<SweepFeature>(f().id, patch);
+  const profileSketches = () => [{ value: '' as FeatureId, label: f().profileFace ? 'Cara del modelo' : 'Elegir sketch…' }, ...sketchOptions(props.store, f().id, f().profile)];
+  const pathSketches = () => {
+    const features = props.store.doc().features;
+    const i = features.findIndex((x) => x.id === f().id);
+    const helices = features.slice(0, i).filter((x) => x.type === 'helix').map((x) => ({ value: x.id, label: `${x.name} (hélice)` }));
+    return [
+      { value: '' as FeatureId, label: f().pathEdges?.length ? plural(f().pathEdges!.length, 'arista del modelo', 'aristas del modelo') : 'Elegir sketch o hélice…' },
+      ...helices,
+      ...sketchOptions(props.store, f().id, f().path),
+    ];
+  };
   return (
     <>
       <h3>Barrido</h3>
-      <SelectField label="Perfil" value={f().profile} options={sketchOptions(props.store, f().id, f().profile)} onChange={(profile) => update({ profile })} />
-      <SelectField label="Trayectoria" value={f().path} options={sketchOptions(props.store, f().id, f().path)} onChange={(path) => update({ path })} />
-      <SelectField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => update({ operation })} />
+      <SelectField
+        label="Perfil"
+        value={f().profileFace ? ('' as FeatureId) : f().profile}
+        options={profileSketches()}
+        onChange={(profile) => profile && update({ profile, profileFace: undefined })}
+      />
+      <PickButton onClick={() => props.store.beginPick(f().id, false, 'sweepProfileFace')}>Elegir cara perfil…</PickButton>
+      <SelectField
+        label="Trayectoria"
+        value={f().pathEdges?.length ? ('' as FeatureId) : f().path}
+        options={pathSketches()}
+        onChange={(path) => path && update({ path, pathEdges: undefined })}
+      />
+      <PickButton onClick={() => props.store.beginPick(f().id, false, 'sweepPathEdges')}>Elegir aristas trayectoria…</PickButton>
+      <Num store={props.store} id={f().id} path="extent" label="Recorrido" unit="%" />
+      <IconToggleField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => update({ operation })} />
       <p class="hint">
-        El perfil (contorno cerrado) recorre la trayectoria: líneas y arcos unidos en una sola cadena, o un círculo.
-        Conviene dibujar el perfil en un plano perpendicular al comienzo de la trayectoria.
+        Modo «Sígueme»: elegí una cara plana (o sketch cerrado) y una o más aristas conectadas del modelo (o un sketch de trayectoria).
+        Arrastrá la flecha en el visor o ajustá el recorrido (1–100 %) para extruir hasta donde quieras.
       </p>
     </>
   );
@@ -631,7 +685,7 @@ function LoftPanel(props: { store: CadStore; feature: LoftFeature }) {
         </span>
       </label>
       <Num store={props.store} id={f().id} path="thickness" label="Espesor" unit="mm" />
-      <SelectField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => update({ operation })} />
+      <IconToggleField label="Operación" value={f().operation} options={OPERATIONS} onChange={(operation) => update({ operation })} />
       <p class="hint">
         Como en Plasticity: contornos de sketch o caras del modelo dan un sólido; curvas abiertas, aristas del modelo o «solo superficie»
         dan una superficie (espesor 0 o vacío: sin espesor, cuerpo aparte, no se exporta a STL/3MF; con espesor, se engrosa).
@@ -655,17 +709,17 @@ function Num(props: { store: CadStore; id: string; path: string; label: string; 
   );
 }
 
-const AXES = [
-  { value: 'X', label: 'Eje X' },
-  { value: 'Y', label: 'Eje Y' },
-  { value: 'Z', label: 'Eje Z' },
-] as const satisfies readonly { value: GlobalAxis; label: string }[];
+const AXES: readonly IconToggleOption<GlobalAxis>[] = [
+  { value: 'X', label: 'Eje X', short: 'X', color: '#f07167' },
+  { value: 'Y', label: 'Eje Y', short: 'Y', color: '#7bd88f' },
+  { value: 'Z', label: 'Eje Z', short: 'Z', color: '#6cb4ff' },
+];
 
-const MIRROR_PLANES = [
-  { value: 'YZ', label: 'Plano YZ (refleja X)' },
-  { value: 'XZ', label: 'Plano XZ (refleja Y)' },
-  { value: 'XY', label: 'Plano XY (refleja Z)' },
-] as const satisfies readonly { value: BasePlane; label: string }[];
+const MIRROR_PLANES: readonly IconToggleOption<BasePlane>[] = [
+  { value: 'YZ', label: 'Plano YZ', desc: 'Refleja en X', short: 'YZ' },
+  { value: 'XZ', label: 'Plano XZ', desc: 'Refleja en Y', short: 'XZ' },
+  { value: 'XY', label: 'Plano XY', desc: 'Refleja en Z', short: 'XY' },
+];
 
 /** Patrón (lineal/circular) y simetría: feature de origen y parámetros de la copia. */
 function CopyPanel(props: { store: CadStore; feature: PatternFeature | MirrorFeature }) {
@@ -674,39 +728,76 @@ function CopyPanel(props: { store: CadStore; feature: PatternFeature | MirrorFea
     const features = props.store.doc().features;
     const i = features.findIndex((x) => x.id === f().id);
     const opts = features.slice(0, i).filter((x) => x.type === 'extrude' || x.type === 'revolve').map((x) => ({ value: x.id, label: x.name }));
-    if (!opts.some((o) => o.value === f().source)) opts.unshift({ value: f().source, label: '(no disponible)' });
+    if (f().source && !opts.some((o) => o.value === f().source)) opts.unshift({ value: f().source, label: '(no disponible)' });
     return opts;
   };
   const pattern = () => (f().type === 'pattern' ? (f() as PatternFeature) : null);
+  const mirror = () => (f().type === 'mirror' ? (f() as MirrorFeature) : null);
   return (
     <>
       <h3>{f().type === 'pattern' ? 'Patrón' : 'Simetría'}</h3>
-      <SelectField label="Repetir" value={f().source} options={sources()}
-        onChange={(source) => props.store.updateFeature<PatternFeature>(f().id, { source })} />
+      <Show when={mirror()}>
+        {(m) => (
+          <label class="field">
+            <span class="field-label">Cuerpo completo</span>
+            <span class="field-input">
+              <input
+                type="checkbox"
+                checked={!!m().wholeBody}
+                onChange={(e) => props.store.updateFeature<MirrorFeature>(f().id, { wholeBody: e.currentTarget.checked })}
+              />
+              <span class="muted">refleja todo el sólido actual</span>
+            </span>
+          </label>
+        )}
+      </Show>
+      <Show when={!mirror()?.wholeBody}>
+        <SelectField label="Repetir" value={f().source} options={sources()}
+          onChange={(source) => props.store.updateFeature<PatternFeature>(f().id, { source })} />
+      </Show>
       <Show when={pattern()} fallback={
-        <SelectField label="Plano" value={(f() as MirrorFeature).plane} options={MIRROR_PLANES}
+        <IconToggleField label="Plano" value={(f() as MirrorFeature).plane} options={MIRROR_PLANES}
           onChange={(plane) => props.store.updateFeature<MirrorFeature>(f().id, { plane })} />
       }>
         {(p) => (
           <>
-            <SelectField label="Tipo" value={p().kind}
-              options={[{ value: 'linear', label: 'Lineal' }, { value: 'circular', label: 'Circular' }] as const}
+            <IconToggleField label="Tipo" value={p().kind}
+              options={[
+                { value: 'linear', label: 'Lineal', desc: 'Repite en línea recta', icon: 'patternLinear' },
+                { value: 'circular', label: 'Circular', desc: 'Repite alrededor de un eje', icon: 'patternCircular' },
+                { value: 'path', label: 'Por aristas', desc: 'Repite siguiendo aristas conectadas', icon: 'sweep' },
+              ]}
               onChange={(kind) => props.store.updateFeature<PatternFeature>(f().id, { kind })} />
-            <SelectField label={p().kind === 'linear' ? 'Dirección' : 'Eje'} value={p().axis} options={AXES}
-              onChange={(axis) => props.store.updateFeature<PatternFeature>(f().id, { axis })} />
+            <Show when={p().kind !== 'path'}>
+              <IconToggleField label={p().kind === 'linear' ? 'Dirección' : 'Eje'} value={p().axis} options={AXES}
+                onChange={(axis) => props.store.updateFeature<PatternFeature>(f().id, { axis })} />
+            </Show>
             <Num store={props.store} id={f().id} path="count" label="Cantidad" unit="" />
-            <Show when={p().kind === 'linear'} fallback={<Num store={props.store} id={f().id} path="angle" label="Ángulo total" unit="°" />}>
+            <Show when={p().kind === 'linear'}>
               <Num store={props.store} id={f().id} path="spacing" label="Separación" unit="mm" />
+            </Show>
+            <Show when={p().kind === 'circular'}>
+              <Num store={props.store} id={f().id} path="angle" label="Ángulo total" unit="°" />
+            </Show>
+            <Show when={p().kind === 'path'}>
+              <p class="hint">{plural(p().pathEdges?.length ?? 0, 'arista elegida', 'aristas elegidas')}.</p>
+              <PickButton onClick={() => props.store.beginPick(f().id, false, 'patternPathEdges')}>Elegir aristas…</PickButton>
             </Show>
             <p class="hint">
               {p().kind === 'linear'
                 ? 'Separación negativa: en el sentido contrario del eje.'
-                : 'Alrededor del eje por el origen. 360° reparte las copias en la vuelta completa.'}
+                : p().kind === 'circular'
+                  ? 'Alrededor del eje por el origen. 360° reparte las copias en la vuelta completa.'
+                  : 'Reparte las copias equidistantes a lo largo de las aristas conectadas.'}
             </p>
           </>
         )}
       </Show>
-      <p class="hint">Se combina igual que la feature original (unir, cortar o cuerpo nuevo).</p>
+      <p class="hint">
+        {mirror()?.wholeBody
+          ? 'Refleja el sólido entero respecto del plano elegido y lo une con el original.'
+          : 'Se combina igual que la feature original (unir, cortar o cuerpo nuevo).'}
+      </p>
     </>
   );
 }
@@ -729,6 +820,87 @@ function PushPullPanel(props: { store: CadStore; feature: PushPullFeature }) {
   );
 }
 
+function OffsetFacePanel(props: { store: CadStore; feature: OffsetFaceFeature }) {
+  const f = () => props.feature;
+  return (
+    <>
+      <h3>Desfase de cara</h3>
+      <Num store={props.store} id={f().id} path="distance" label="Distancia" unit="mm" />
+      <p class="hint">{plural(f().faces.length, 'cara', 'caras')}. Divide cada cara en un marco perimetral y una zona interior lista para Empujar/tirar.</p>
+      <PickButton onClick={() => props.store.beginPick(f().id, false, 'faces')}>Elegir caras…</PickButton>
+    </>
+  );
+}
+
+function HelixPanel(props: { store: CadStore; feature: HelixFeature }) {
+  const f = () => props.feature;
+  const update = (patch: Partial<HelixFeature>) => props.store.updateFeature<HelixFeature>(f().id, patch);
+  return (
+    <>
+      <h3>Hélice / Espiral 3D</h3>
+      <Num store={props.store} id={f().id} path="radius" label="Radio" unit="mm" />
+      <Num store={props.store} id={f().id} path="pitch" label="Paso" unit="mm" />
+      <Num store={props.store} id={f().id} path="turns" label="Vueltas" unit="" />
+      <IconToggleField label="Eje" value={f().axis} options={AXES} onChange={(axis) => update({ axis })} />
+      <IconToggleField
+        label="Sentido"
+        value={f().handedness}
+        options={[
+          { value: 'right', label: 'Derecha', desc: 'Hélice horaria estándar', icon: 'helixRight' },
+          { value: 'left', label: 'Izquierda', desc: 'Hélice antihoraria', icon: 'helixLeft' },
+        ]}
+        onChange={(handedness) => update({ handedness })}
+      />
+      <NumberField
+        label="Radio final"
+        value={f().radiusEnd ?? f().radius}
+        unit={props.store.doc().units}
+        onCommit={(v) => { if (v > 0) update({ radiusEnd: Math.abs(v - f().radius) < 1e-6 ? undefined : v }); }}
+      />
+      <p class="hint">Usala como trayectoria en Barrido (Shift+B) junto con un perfil cerrado para crear resortes, sinfines o canales helicoidales.</p>
+    </>
+  );
+}
+
+function LipGroovePanel(props: { store: CadStore; feature: LipGrooveFeature }) {
+  const f = () => props.feature;
+  const update = (patch: Partial<LipGrooveFeature>) => props.store.updateFeature<LipGrooveFeature>(f().id, patch);
+  return (
+    <>
+      <h3>Labio / Ranura (encastre)</h3>
+      <IconToggleField
+        label="Tipo"
+        value={f().kind}
+        options={[
+          { value: 'lip', label: 'Labio (saliente)', desc: 'Escalón macho hacia afuera para encastrar', icon: 'lipMale' },
+          { value: 'groove', label: 'Ranura (rebaje)', desc: 'Escalón hembra hacia adentro para recibir el labio', icon: 'lipFemale' },
+        ]}
+        onChange={(kind) => update({ kind })}
+      />
+      <Num store={props.store} id={f().id} path="height" label="Altura" unit="mm" />
+      <Num store={props.store} id={f().id} path="width" label="Ancho" unit="mm" />
+      <Num store={props.store} id={f().id} path="clearance" label="Holgura" unit="mm" />
+      <p class="hint">Crea un encastre para tapas impresas en 3D sobre el borde de una caja vaciada. Usá el mismo ancho y holgura en caja y tapa.</p>
+      <PickButton onClick={() => props.store.beginPick(f().id, false, 'face')}>Cambiar cara del borde…</PickButton>
+    </>
+  );
+}
+
+function EmbossPanel(props: { store: CadStore; feature: EmbossFeature }) {
+  const f = () => props.feature;
+  const update = (patch: Partial<EmbossFeature>) => props.store.updateFeature<EmbossFeature>(f().id, patch);
+  return (
+    <>
+      <h3>Relieve / Grabado cilíndrico</h3>
+      <SelectField label="Sketch" value={f().sketch} options={sketchOptions(props.store, f().id, f().sketch)} onChange={(sketch) => update({ sketch })} />
+      <Num store={props.store} id={f().id} path="depth" label="Profundidad" unit="mm" />
+      <Num store={props.store} id={f().id} path="angle" label="Ángulo" unit="°" />
+      <Num store={props.store} id={f().id} path="offsetZ" label="Altura en eje" unit="mm" />
+      <p class="hint">Envuelve texto o figuras sobre la cara cilíndrica. Profundidad positiva = relieve hacia afuera; negativa = grabado hacia adentro.</p>
+    </>
+  );
+}
+
 function DraftPanel(props: { store: CadStore; feature: DraftFeature }) {
   const f = () => props.feature;
   return (
@@ -745,19 +917,22 @@ function DraftPanel(props: { store: CadStore; feature: DraftFeature }) {
   );
 }
 
-const COMBINE_OPS = [
-  { value: 'join', label: 'Unir' },
-  { value: 'cut', label: 'Cortar' },
-  { value: 'intersect', label: 'Intersección' },
-] as const satisfies readonly { value: CombineFeature['operation']; label: string }[];
-
 function CombinePanel(props: { store: CadStore; feature: CombineFeature }) {
   const f = () => props.feature;
   const update = (patch: Partial<CombineFeature>) => props.store.updateFeature<CombineFeature>(f().id, patch);
   return (
     <>
       <h3>Combinar cuerpos</h3>
-      <SelectField label="Operación" value={f().operation} options={COMBINE_OPS} onChange={(operation) => update({ operation })} />
+      <IconToggleField
+        label="Operación"
+        value={f().operation}
+        options={[
+          { value: 'join', label: 'Unir', desc: 'Combina los cuerpos en uno solo', icon: 'opJoin' },
+          { value: 'cut', label: 'Cortar', desc: 'Resta las herramientas del cuerpo destino', icon: 'opCut' },
+          { value: 'intersect', label: 'Intersección', desc: 'Conserva solo el volumen común', icon: 'opIntersect' },
+        ]}
+        onChange={(operation) => update({ operation })}
+      />
       <label class="field">
         <span class="field-label">Herramientas</span>
         <span class="field-input">
@@ -804,7 +979,7 @@ function MovePanel(props: { store: CadStore; feature: MoveFeature }) {
       <Num store={props.store} id={f().id} path="dx" label="X" unit="mm" />
       <Num store={props.store} id={f().id} path="dy" label="Y" unit="mm" />
       <Num store={props.store} id={f().id} path="dz" label="Z" unit="mm" />
-      <SelectField label="Girar en" value={f().axis} options={AXES} onChange={(axis) => update({ axis })} />
+      <IconToggleField label="Girar en" value={f().axis} options={AXES} onChange={(axis) => update({ axis })} />
       <Num store={props.store} id={f().id} path="angle" label="Ángulo" unit="°" />
       <label class="field">
         <span class="field-label">Copia</span>
@@ -832,12 +1007,6 @@ function DomePanel(props: { store: CadStore; feature: DomeFeature }) {
   );
 }
 
-const PATCH_OPS = [
-  { value: 'new', label: 'Cuerpo nuevo' },
-  { value: 'join', label: 'Unir' },
-  { value: 'cut', label: 'Cortar' },
-] as const satisfies readonly { value: PatchFeature['operation']; label: string }[];
-
 function PatchPanel(props: { store: CadStore; feature: PatchFeature }) {
   const f = () => props.feature;
   const update = (patch: Partial<PatchFeature>) => props.store.updateFeature<PatchFeature>(f().id, patch);
@@ -853,7 +1022,16 @@ function PatchPanel(props: { store: CadStore; feature: PatchFeature }) {
           <span class="muted">sale tangente a las caras del modelo que tocan el borde</span>
         </span>
       </label>
-      <SelectField label="Operación" value={f().operation} options={PATCH_OPS} onChange={(operation) => update({ operation })} />
+      <IconToggleField
+        label="Operación"
+        value={f().operation}
+        options={[
+          { value: 'new', label: 'Nuevo cuerpo', desc: 'Superficie o sólido independiente', icon: 'opNew' },
+          { value: 'join', label: 'Unir', desc: 'Une el parche engrosado al sólido', icon: 'opJoin' },
+          { value: 'cut', label: 'Cortar', desc: 'Resta el parche engrosado del sólido', icon: 'opCut' },
+        ]}
+        onChange={(operation) => update({ operation })}
+      />
       <p class="hint">
         {plural(f().edges.length, 'arista', 'aristas')}{f().curves?.length ? ` + ${plural(f().curves!.length, 'curva 3D', 'curvas 3D')}` : ''}. Tienen que formar un
         contorno cerrado; abombado 0 = la superficie más plana posible. Espesor 0 = superficie sin espesor (cuerpo nuevo, como en Plasticity; no se

@@ -20,6 +20,7 @@ export const FEATURE_ICONS: Record<Feature['type'], IconName> = {
   thread: 'thread',
   import: 'import',
   pushpull: 'pushpull',
+  offsetface: 'offset',
   draft: 'draft',
   combine: 'combine',
   split: 'split',
@@ -27,6 +28,9 @@ export const FEATURE_ICONS: Record<Feature['type'], IconName> = {
   patch: 'patch',
   dome: 'dome',
   curve3d: 'curve3d',
+  helix: 'helix',
+  lipgroove: 'lipgroove',
+  emboss: 'emboss',
 };
 
 export function Icon(props: { name: IconName; size?: number; class?: string }) {
