@@ -10,6 +10,15 @@ const DEVICE = 'formakit.cad.device';
 const DAY = 86_400_000;
 const REFRESH_DAYS = 7;
 
+function readSharedCookie(): { t: string; d: string } | null {
+  try {
+    const m = document.cookie.match(/(?:^|;\s*)fk_plus_cert=([^;]+)/);
+    if (!m) return null;
+    const j = JSON.parse(decodeURIComponent(m[1])) as { t?: string; d?: string };
+    return j?.t && j?.d ? { t: j.t, d: j.d } : null;
+  } catch { return null; }
+}
+
 export type LicenseState =
   | { state: 'dev' }
   | { state: 'none' }
@@ -157,22 +166,43 @@ export async function releasePlus(): Promise<void> {
   write(STORE, null);
 }
 
-/** Recibe un traspaso opcional (#fk_key=...&fk_dev=...) desde app.formakit3d.com sin gastar un cambio de equipo. */
+/** Recibe traspaso (#fk_tok / #fk_key / #fk_dev) o cookie compartida de app.formakit3d.com (*.formakit3d.com). */
 export async function consumeHandoff(): Promise<LicenseState> {
   try {
     const raw = location.hash.replace(/^#/, '');
-    if (raw.includes('fk_key=')) {
+    if (raw.includes('fk_tok=') || raw.includes('fk_key=')) {
       const q = new URLSearchParams(raw);
-      const k = q.get('fk_key');
+      const tok = q.get('fk_tok');
+      const k = q.get('fk_key') || '';
       const dev = q.get('fk_dev');
       history.replaceState(null, '', location.pathname + location.search);
       if (dev) write(DEVICE, dev);
+      if (tok) {
+        const p = await verifyToken(tok);
+        if (p && p.plan === 'plus') {
+          write(STORE, { key: k, token: tok });
+          const st0 = await getLicenseStatus();
+          if (st0.state === 'active') return st0;
+        }
+      }
       if (k) {
         try { return await activatePlus(k); } catch { /* el usuario verá el estado al abrir el diálogo */ }
       }
     }
   } catch { /* ignorar */ }
-  const st = await getLicenseStatus();
-  if (st.state === 'active' && st.needsRefresh) return refreshPlus();
+
+  let st = await getLicenseStatus();
+  if (st.state !== 'active' && st.state !== 'dev') {
+    const ck = readSharedCookie();
+    if (ck) {
+      const p = await verifyToken(ck.t);
+      if (p && p.plan === 'plus') {
+        write(DEVICE, ck.d);
+        write(STORE, { key: read<StoredLic>(STORE)?.key || '', token: ck.t });
+        st = await getLicenseStatus();
+      }
+    }
+  }
+  if (st.state === 'active' && st.needsRefresh && read<StoredLic>(STORE)?.key) return refreshPlus();
   return st;
 }
