@@ -233,6 +233,9 @@ export function requiredFeatures(f: Feature): Set<FeatureId> {
   const names: string[] = [];
   if (f.type === 'sketch' && f.plane.kind === 'face') names.push(f.plane.face.name);
   if (f.type === 'sketch' && f.plane.kind === 'plane') req.add(f.plane.plane);
+  if (f.type === 'sketch') {
+    for (const e of f.entities) if (e.type !== 'point' && e.type !== 'text' && e.projected) names.push(e.projected.name);
+  }
   if (f.type === 'plane' && f.reference.kind === 'plane') req.add(f.reference.plane);
   if (f.type === 'plane' && f.reference.kind === 'face') names.push(f.reference.face.name);
   if (f.type === 'plane' && f.axis === 'edge' && f.axisEdge) names.push(f.axisEdge.name);

@@ -1,0 +1,9 @@
+{
+  // FormaKit3D CAD (carpeta dist, la arma `npm run build`)
+  "name": "formakit-cad",
+  "compatibility_date": "2026-09-01",
+  "assets": { "directory": "dist" },
+  // subdominio propio; Cloudflare crea el DNS y SSL automáticamente al desplegar
+  "routes": [{ "pattern": "cad.formakit3d.com", "custom_domain": true }],
+  "workers_dev": true
+}

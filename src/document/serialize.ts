@@ -309,6 +309,21 @@ function validateSketch(
 }
 
 function validateEntity(raw: unknown, path: string): SketchEntity {
+  const e = validateEntityShape(raw, path);
+  const o = obj(raw, path);
+  // Geometría proyectada del modelo: puntos fijos y la arista de origen de cada curva.
+  if (e.type === 'point') {
+    if (o.fixed !== undefined) {
+      if (o.fixed !== true) throw new DocumentFormatError(`${path}.fixed`, 'solo puede ser true');
+      e.fixed = true;
+    }
+  } else if (e.type !== 'text' && o.projected !== undefined) {
+    e.projected = edgeRef(o.projected, `${path}.projected`);
+  }
+  return e;
+}
+
+function validateEntityShape(raw: unknown, path: string): SketchEntity {
   const o = obj(raw, path);
   const id = str(o.id, `${path}.id`);
   const construction = () => bool(o.construction, `${path}.construction`);

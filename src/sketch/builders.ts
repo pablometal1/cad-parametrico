@@ -1,7 +1,14 @@
 // Constructores de geometría del sketch. Los usan las herramientas de dibujo y los tests.
-import type { SketchConstraint, SketchData, SketchEntityId, SketchSpline } from '../document/types';
+import type { EdgeRef, SketchConstraint, SketchData, SketchEntityId, SketchSpline } from '../document/types';
 import { dist } from './geometry';
 import { idAllocator, type Vec2 } from './model';
+
+/** Forma de una arista del modelo vista sobre el plano del sketch (la calcula el kernel). */
+export type ProjectedShape =
+  | { kind: 'line'; p1: Vec2; p2: Vec2 }
+  | { kind: 'circle'; center: Vec2; radius: number }
+  | { kind: 'arc'; center: Vec2; start: Vec2; end: Vec2 }
+  | { kind: 'spline'; points: Vec2[]; closed: boolean };
 
 /** Un extremo puede ser un punto existente (id) o una posición nueva. */
 export type PointInput = SketchEntityId | Vec2;
@@ -71,6 +78,41 @@ export class SketchBuilder {
     const eId = this.point(e);
     const id = this.alloc('a');
     this.entities.push({ id, type: 'arc', center: cId, start: sId, end: eId, construction });
+    this.created.push(id);
+    return id;
+  }
+
+  /** Punto fijo (de una arista proyectada). */
+  private fixedPoint(p: Vec2): SketchEntityId {
+    const id = this.alloc('p');
+    this.entities.push({ id, type: 'point', x: p[0], y: p[1], fixed: true });
+    this.created.push(id);
+    return id;
+  }
+
+  /**
+   * Geometría proyectada de una arista del modelo: una curva de construcción con puntos fijos,
+   * marcada con la arista de origen. Devuelve el id de la curva.
+   */
+  projected(g: ProjectedShape, edge: EdgeRef, construction = true): SketchEntityId {
+    let id: SketchEntityId;
+    if (g.kind === 'line') {
+      const [p1, p2] = [this.fixedPoint(g.p1), this.fixedPoint(g.p2)];
+      id = this.alloc('l');
+      this.entities.push({ id, type: 'line', p1, p2, construction, projected: edge });
+    } else if (g.kind === 'circle') {
+      const center = this.fixedPoint(g.center);
+      id = this.alloc('c');
+      this.entities.push({ id, type: 'circle', center, radius: g.radius, construction, projected: edge });
+    } else if (g.kind === 'arc') {
+      const [center, start, end] = [this.fixedPoint(g.center), this.fixedPoint(g.start), this.fixedPoint(g.end)];
+      id = this.alloc('a');
+      this.entities.push({ id, type: 'arc', center, start, end, construction, projected: edge });
+    } else {
+      const points = g.points.map((p) => this.fixedPoint(p));
+      id = this.alloc('s');
+      this.entities.push({ id, type: 'spline', points, closed: g.closed, construction, projected: edge });
+    }
     this.created.push(id);
     return id;
   }

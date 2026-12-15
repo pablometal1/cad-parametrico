@@ -69,6 +69,8 @@ const REMOVED_KEPT = 20;
  */
 function solidIndependentBase(feature: Feature, planeKeys: Map<FeatureId, string>): string | null {
   if (feature.type === 'sketch') {
+    // Con aristas proyectadas el sketch sí depende del sólido, esté en el plano que esté.
+    if (feature.entities.some((e) => e.type !== 'point' && e.type !== 'text' && e.projected)) return null;
     if (feature.plane.kind === 'base') return 'base';
     if (feature.plane.kind === 'plane') return planeKeys.get(feature.plane.plane) ?? 'sin-plano';
     return null;

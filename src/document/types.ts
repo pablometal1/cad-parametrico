@@ -79,12 +79,22 @@ export interface SketchPoint {
   type: 'point';
   x: number;
   y: number;
+  /**
+   * Punto fijo: su posición la da el modelo (es de una arista proyectada), no el solver. No se
+   * arrastra; lo demás se acota y restringe contra él.
+   */
+  fixed?: true;
 }
 
 interface CurveBase {
   id: SketchEntityId;
   /** Geometría auxiliar: participa del solver pero no de los perfiles. */
   construction: boolean;
+  /**
+   * Arista del modelo de la que esta curva es la proyección sobre el plano del sketch. Su forma
+   * se actualiza desde el modelo en cada recálculo (sus puntos son `fixed`).
+   */
+  projected?: EdgeRef;
 }
 
 export interface SketchLine extends CurveBase {

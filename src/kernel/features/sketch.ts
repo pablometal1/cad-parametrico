@@ -8,6 +8,7 @@ import { arcParams, curveDistance } from '../../sketch/geometry';
 import { SketchIndex } from '../../sketch/model';
 import { findChains, findProfiles, ProfileError, type LoopEdge, type ProfileLoop, type ProfileRegion } from '../../sketch/profiles';
 import { solveSketch } from '../../sketch/solver';
+import { applyProjections } from './projection';
 import { bsplineData, splineBeziers, type BSplineData } from '../../sketch/spline';
 import { resolveFace, type History, type NameBuilder, type NamedShape } from '../naming';
 import { describeError, FeatureError, isValidShape } from '../occtUtils';
@@ -38,7 +39,8 @@ export function evaluateSketch(
   const { frame, reference } = sketchFrame(feature, input, planes);
   let solved;
   try {
-    solved = solveSketch(feature);
+    // Las aristas proyectadas toman primero su posición actual en el modelo.
+    solved = solveSketch(applyProjections(feature, frame, input));
   } catch (err) {
     throw new FeatureError((err as Error).message);
   }
@@ -78,7 +80,7 @@ export function evaluateSketch(
 }
 
 /** Plano del sketch: base, o la cara plana referenciada del sólido de entrada. */
-function sketchFrame(
+export function sketchFrame(
   feature: SketchFeature, input: NamedShape | null, planes: ReadonlyMap<FeatureId, PlaneFrame>,
 ): { frame: PlaneFrame; reference: number[] } {
   const plane = feature.plane;

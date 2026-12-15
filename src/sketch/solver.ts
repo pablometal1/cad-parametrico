@@ -59,7 +59,8 @@ export function solveSketch(data: SketchData, drag: DragTarget[] = []): SolveRes
   // Los puntos primero: líneas, círculos y arcos los referencian.
   for (const p of index.points()) {
     const at = dragged.get(p.id) ?? [p.x, p.y];
-    prims.push({ id: p.id, type: 'point', x: at[0], y: at[1], fixed: false });
+    // Los puntos de aristas proyectadas no son incógnitas: su posición la da el modelo.
+    prims.push({ id: p.id, type: 'point', x: p.fixed ? p.x : at[0], y: p.fixed ? p.y : at[1], fixed: !!p.fixed });
   }
   for (const c of index.curves()) {
     switch (c.type) {
@@ -68,6 +69,8 @@ export function solveSketch(data: SketchData, drag: DragTarget[] = []): SolveRes
         break;
       case 'circle':
         prims.push({ id: c.id, type: 'circle', c_id: c.center, radius: c.radius });
+        // Círculo proyectado: el radio también lo da el modelo.
+        if (c.projected) prims.push({ id: `__proj_${c.id}`, type: 'circle_radius', c_id: c.id, radius: c.radius });
         break;
       case 'spline':
         // Su forma sale de sus puntos: no agrega incógnitas ni ecuaciones.
@@ -87,6 +90,7 @@ export function solveSketch(data: SketchData, drag: DragTarget[] = []): SolveRes
   const joined = coincidentPairs(data);
   for (const c of data.constraints) prims.push(...toGcs(index, c, joined));
   for (const d of drag) {
+    if (index.get(d.point)?.type === 'point' && (index.get(d.point) as { fixed?: true }).fixed) continue;
     prims.push({ id: `__drag_x_${d.point}`, type: 'coordinate_x', p_id: d.point, x: d.to[0], temporary: true });
     prims.push({ id: `__drag_y_${d.point}`, type: 'coordinate_y', p_id: d.point, y: d.to[1], temporary: true });
   }
@@ -111,7 +115,7 @@ export function solveSketch(data: SketchData, drag: DragTarget[] = []): SolveRes
 
 /** Los ids internos (reglas de arcos) no se muestran al usuario. */
 function userIds(ids: string[]) {
-  return ids.map((id) => (id.startsWith('__rules_') ? `arco ${id.slice(8)}` : id));
+  return ids.map((id) => (id.startsWith('__rules_') ? `arco ${id.slice(8)}` : id.startsWith('__proj_') ? `círculo proyectado ${id.slice(7)}` : id));
 }
 
 const DEG = Math.PI / 180;
