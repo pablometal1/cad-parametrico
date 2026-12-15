@@ -16,6 +16,8 @@ import { ShortcutHelp } from './ShortcutHelp';
 import { ParameterTable } from './ParameterTable';
 import { UnitsDialog } from './UnitsDialog';
 import { ExportDialog } from './ExportDialog';
+import { LicenseDialog } from './LicenseDialog';
+import { consumeHandoff, refreshPlus, type LicenseState } from '../license';
 import { LibraryDialog } from './LibraryDialog';
 import { PartInfo } from './PartInfo';
 import type { MassProperties, Measurement } from '../kernel/protocol';
@@ -74,6 +76,13 @@ export function App() {
   const [measurement, setMeasurement] = createSignal<Measurement | null>(null);
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [unitsOpen, setUnitsOpen] = createSignal(false);
+  const [licOpen, setLicOpen] = createSignal(false);
+  const [licStatus, setLicStatus] = createSignal<LicenseState>({ state: 'none' });
+  void consumeHandoff().then(setLicStatus);
+  const licTimer = window.setInterval(() => {
+    if (licStatus().state === 'active') void refreshPlus().then(setLicStatus);
+  }, 6 * 3600 * 1000);
+  onCleanup(() => window.clearInterval(licTimer));
   let fileInput!: HTMLInputElement;
   let importInput!: HTMLInputElement;
 
@@ -629,6 +638,16 @@ export function App() {
         <span class="spacer" />
         <button class="tb" onClick={() => viewport?.fitView()} disabled={!ready() || !!store.editing()} {...tip('Encuadrar', 'F')}><Icon name="fit" /></button>
         <button class="tb" classList={{ active: helpOpen() }} onClick={() => setHelpOpen(!helpOpen())} {...tip('Atajos de teclado', '?')}><Icon name="help" /></button>
+        <Show when={licStatus().state !== 'dev'}>
+          <button
+            class="lic-chip-cad"
+            classList={{ ok: licStatus().state === 'active' }}
+            onClick={() => setLicOpen(true)}
+            title={licStatus().state === 'active' ? 'Licencia Comercial Plus activa' : 'Activar licencia Comercial Plus para exportar'}
+          >
+            {licStatus().state === 'active' ? 'Plus ✓' : 'Licencia Plus'}
+          </button>
+        </Show>
       </header>
 
       <aside class="left">
@@ -743,7 +762,10 @@ export function App() {
           }} />
         </Show>
         <Show when={exportOpen()}>
-          <ExportDialog kernel={kernel} fileName={store.fileName()} onClose={() => setExportOpen(false)} onDone={(m) => store.setNotice(m)} />
+          <ExportDialog kernel={kernel} fileName={store.fileName()} onClose={() => setExportOpen(false)} onDone={(m) => store.setNotice(m)} onNeedLicense={() => setLicOpen(true)} />
+        </Show>
+        <Show when={licOpen()}>
+          <LicenseDialog status={licStatus()} onUpdate={setLicStatus} onClose={() => setLicOpen(false)} />
         </Show>
         <Show when={paramsOpen() && !store.editing()}>
           <ParameterTable store={store} onClose={() => setParamsOpen(false)} />

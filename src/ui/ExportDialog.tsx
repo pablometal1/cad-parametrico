@@ -3,6 +3,7 @@ import { Icon } from './icons';
 import { createSignal, For, Show } from 'solid-js';
 import type { KernelClient } from '../kernel/client';
 import type { ExportFormat, ExportQuality } from '../kernel/protocol';
+import { canExportCad } from '../license';
 
 const FORMATS: { id: ExportFormat; label: string; hint: string }[] = [
   { id: '3mf', label: '3MF', hint: 'Recomendado para impresión 3D: unidades en mm y un objeto por cuerpo.' },
@@ -16,7 +17,7 @@ const QUALITIES: { id: ExportQuality; label: string }[] = [
   { id: 'high', label: 'Alta (0,005 mm)' },
 ];
 
-export function ExportDialog(props: { kernel: KernelClient; fileName: string; onClose: () => void; onDone: (msg: string) => void }) {
+export function ExportDialog(props: { kernel: KernelClient; fileName: string; onClose: () => void; onDone: (msg: string) => void; onNeedLicense?: () => void }) {
   const [format, setFormat] = createSignal<ExportFormat>('3mf');
   const [quality, setQuality] = createSignal<ExportQuality>('medium');
   const [busy, setBusy] = createSignal(false);
@@ -26,6 +27,11 @@ export function ExportDialog(props: { kernel: KernelClient; fileName: string; on
     setBusy(true);
     setError(null);
     try {
+      if (!(await canExportCad())) {
+        props.onClose();
+        props.onNeedLicense?.();
+        return;
+      }
       const r = await props.kernel.exportModel(format(), quality());
       download(r.data, `${props.fileName}.${r.extension}`, r.mime);
       const mesh = r.triangles !== undefined
