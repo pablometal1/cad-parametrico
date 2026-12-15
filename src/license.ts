@@ -79,6 +79,7 @@ export async function fingerprint(): Promise<string> {
     const gl = document.createElement('canvas').getContext('webgl');
     const ext = gl?.getExtension('WEBGL_debug_renderer_info');
     gpu = ext ? String(gl?.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : String(gl?.getParameter(gl.RENDERER) || '');
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
   } catch { /* sin WebGL */ }
   const n = navigator as Navigator & { deviceMemory?: number };
   fpCache = await shortHash(JSON.stringify([gpu, n.hardwareConcurrency || 0, n.deviceMemory || 0, n.platform || '', screen.colorDepth || 0]), 24);
