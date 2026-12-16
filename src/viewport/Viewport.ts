@@ -252,6 +252,14 @@ export class Viewport {
     this.setSelection({ faces: [], edges: [] });
   }
 
+  /** Devuelve copias limpias de la geometría actual del sólido para el Estudio de Render 3D. */
+  getRenderParts(): { id: string; name: string; geometry: THREE.BufferGeometry; color: string }[] {
+    if (!this.mesh?.geometry) return [];
+    const g = this.mesh.geometry.clone();
+    g.deleteAttribute('color');
+    return [{ id: 'model', name: 'Modelo CAD', geometry: g, color: '#8fa3b8' }];
+  }
+
   /** Quita el modelo (documento vacío o sin sólido). */
   clear() {
     this.clearModel();

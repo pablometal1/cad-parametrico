@@ -112,6 +112,7 @@ export const ICONS = {
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M8 10.5h5M10.5 8v5"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M8 10.5h5"/>',
   warning: '<path d="M12 3.5 21.5 20h-19z"/><path d="M12 10v4.5"/><circle class="f" cx="12" cy="17.3" r="1"/>',
+  render3d: '<rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="3.5"/><path d="M8 6l1.5-2h5L16 6"/><path d="M18.5 3.5v2M17.5 4.5h2"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

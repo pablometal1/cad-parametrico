@@ -17,6 +17,7 @@ import { ParameterTable } from './ParameterTable';
 import { UnitsDialog } from './UnitsDialog';
 import { ExportDialog } from './ExportDialog';
 import { LicenseDialog } from './LicenseDialog';
+import { openRenderStudio } from './render/renderStudio.js';
 import { consumeHandoff, refreshPlus, type LicenseState } from '../license';
 import { LibraryDialog } from './LibraryDialog';
 import { PartInfo } from './PartInfo';
@@ -580,6 +581,21 @@ export function App() {
         <button class="tb" onClick={() => store.save()} disabled={!!store.editing()} {...tip('Guardar', 'Ctrl+S')}><Icon name="save" /></button>
         <button class="tb" onClick={() => setExportOpen(true)} disabled={!mass() || !!store.editing()} {...tip('Exportar', 'Ctrl+E', 'STL, 3MF o STEP para imprimir')}>
           <Icon name="export" />
+        </button>
+        <button
+          class="tb tb-render"
+          onClick={() => {
+            const parts = viewport?.getRenderParts() ?? [];
+            if (!parts.length) {
+              store.setNotice('Primero creá un sólido para abrir el Estudio de Render 3D');
+              return;
+            }
+            openRenderStudio(parts, store.fileName());
+          }}
+          disabled={!mass() || !!store.editing()}
+          {...tip('Render 3D', undefined, 'Estudio de Render fotorrealista (WebGPU + Intel OIDN)')}
+        >
+          <Icon name="render3d" />
         </button>
         <span class="file-name" {...tip(store.fileName(), undefined, store.dirty() ? 'Hay cambios sin guardar en el archivo' : 'Guardado')}>
           {store.fileName()}{store.dirty() ? ' •' : ''}
